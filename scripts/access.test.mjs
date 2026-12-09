@@ -228,4 +228,38 @@ test("signed identities and the intended receiver are required for all access-pr
   assert.equal((await send("server/read",{method:"POST",token:b,
     body:{challengeId:after.challengeId,assertion:assertionFor(after.options,2)}}))[0],403);
 
+  // Re-enroll with a distinct credential and store only an encrypted key (no record).
+  const [, standalone] = await send("new",{method:"POST",token:a,body:{mode:"server",recipientSubject:receiver}});
+  const serverRoute = name => standalone.id + "/" + name;
+  const [, serverRegistration] = await send(serverRoute("registration-options"),{method:"POST",token:b});
+  const standaloneId = randomBytes(32);
+  const idWire = toURL(standaloneId);
+  const authData = Buffer.concat([rpHash,flags(0x45,0),Buffer.alloc(16),Buffer.from([0,32]),standaloneId,coseKey]);
+  const registered = { ...registeredPasskey,id:idWire,rawId:idWire,response:{
+    clientDataJSON:toURL(clientData("webauthn.create",serverRegistration.options.challenge)),
+    attestationObject:toURL(isoCBOR.encode(new Map([["fmt","none"],["attStmt",new Map()],["authData",authData]])))
+  }};
+  const secret = newRecoveryKey();
+  const wrappedTransit = await grant(oldVault.privateKey,secret,"relay-server-transit");
+  const standaloneApplication = {publicKey:oldVault.publicKey,server:{challengeId:serverRegistration.challengeId,
+    registration:registered,prfSalt:Array(32).fill(6),transitBox:wrappedTransit}};
+  assert.equal((await send(serverRoute("apply"),{method:"POST",token:b,body:standaloneApplication}))[0],201);
+  const encryptedGrant = await seal(oldVault.publicKey,"grant:"+standalone.id,JSON.stringify(next.privateKey));
+  assert.equal((await send(serverRoute("approve"),{method:"POST",token:a,body:{approval:encryptedGrant}}))[0],200);
+  assert.deepEqual(await send(serverRoute("collect"),{token:b}),[200,{approval:encryptedGrant,record:null}]);
+  assert.equal((await send(serverRoute("receipt"),{method:"POST",token:b}))[0],200);
+  const readKey = async () => {
+    const [, fresh] = await send("server/read-options",{method:"POST",token:b});
+    const assertion = {...assertionFor(fresh.options,1),id:idWire,rawId:idWire};
+    return send("server/read",{method:"POST",token:b,body:{challengeId:fresh.challengeId,assertion}});
+  };
+  const [keyStatus, keyOnlyRead] = await readKey();
+  assert.equal(keyStatus,200);
+  assert.equal(keyOnlyRead.record,null);
+  const transitPriv = await unlock(keyOnlyRead.transitBox,secret,"relay-server-transit");
+  const acquired = JSON.parse(await read(transitPriv,"grant:"+standalone.id,keyOnlyRead.approval));
+  assert.equal(await decryptVaultRecord({...next,privateKey:acquired},id,newRecord),"更新後");
+  assert.equal((await send(serverRoute("revoke"),{method:"POST",token:a}))[0],200);
+  assert.equal((await readKey())[0],403);
+
 });
