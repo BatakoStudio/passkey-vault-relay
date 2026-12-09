@@ -200,14 +200,17 @@ async function handle(db, request, url, method, env, actor) {
   if (method === "POST" && action === "approve" && owner) {
     let data;
     try { data = await body(request); } catch { return err("invalid request", 400); }
-    if (!sealed(data?.approval, 12000) || !sealed(data?.record, 4096)) return err("invalid envelope", 400);
+    if (!sealed(data?.approval, 12000) || !sealed(data?.record, 4096) ||
+        (data.nextRecord !== undefined && !sealed(data.nextRecord, 4096))) return err("invalid envelope", 400);
+    const record = envelope(data.record);
+    if (data.nextRecord !== undefined) record.next = envelope(data.nextRecord);
     const result = await dbrow(db,
       "UPDATE handoff SET approval=?,record=?,state='approved' WHERE id=? AND state='requested' AND revoked_at IS NULL RETURNING state",
-      JSON.stringify(envelope(data.approval)), JSON.stringify(envelope(data.record)), id);
+      JSON.stringify(envelope(data.approval)), JSON.stringify(record), id);
     return result ? json(result) : err("request not pending", 409);
   }
   if (method === "GET" && action === "collect" && recipient) {
-    return row.state === "approved" ? json({ approval: JSON.parse(row.approval), record: JSON.parse(row.record) })
+    return row.state === "approved" ? json({ approval: JSON.parse(row.approval), record: envelope(JSON.parse(row.record)) })
       : err("approval not available", 409);
   }
   if (method === "POST" && action === "receipt" && recipient) {
@@ -216,7 +219,11 @@ async function handle(db, request, url, method, env, actor) {
     return result ? json(result) : row.state === "received" ? json({ state: "received" }) : err("approval not available", 409);
   }
   if (method === "GET" && action === "record" && recipient) {
-    return row.state === "received" && row.record ? json({ record: JSON.parse(row.record) }) : err("not authorized", 403);
+    if (row.state !== "received" || !row.record) return err("not authorized", 403);
+    const page = url.searchParams.get("page") ?? "1";
+    const first = JSON.parse(row.record);
+    const selected = page === "1" ? first : page === "2" ? first.next : null;
+    return selected ? json({ record: envelope(selected) }) : err("not found", 404);
   }
   return err("not authorized", 403);
 }

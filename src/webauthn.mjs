@@ -85,8 +85,9 @@ export async function readAfterAuthentication(db, rp, value, subject = null) {
   const updated = await one(db, "UPDATE server_key SET counter=? WHERE credential_id=? AND counter=? AND EXISTS(SELECT 1 FROM handoff h WHERE h.id=server_key.handoff_id AND h.revoked_at IS NULL AND h.state='received') RETURNING handoff_id",
     checked.authenticationInfo.newCounter, id, row.counter);
   if (!updated) return null;
+  const { iv, key, contents } = JSON.parse(row.record);
   return {
     id: row.handoff_id, salt: JSON.parse(row.prf_salt), transitBox: JSON.parse(row.transit_box),
-    approval: JSON.parse(row.approved_box), record: JSON.parse(row.record)
+    approval: JSON.parse(row.approved_box), record: { iv, key, contents }
   };
 }

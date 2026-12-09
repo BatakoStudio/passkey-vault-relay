@@ -3,7 +3,48 @@ import { authenticatePasskey, readPasskeyPrf, registerPasskey } from "@batakostu
 
 const el = id => document.getElementById(id);
 const status = el("status");
-const fixture = "synthetic@example.invalid / 192.0.2.1";
+const ttl = 120_000;
+let revealed = null, timer, page = 1, revision = 0;
+const makeRecord = prefix => "synthetic@example.invalid / " + prefix + (random()[0] % 254 + 1);
+function syntheticIp(record) {
+  const ip = record.split(" / ").at(-1);
+  if (!/^(192[.]0[.]2|198[.]51[.]100)[.][0-9]{1,3}$/.test(ip)) throw Error("架空ログではありません");
+  return ip;
+}
+function lockList() {
+  ++revision;
+  clearTimeout(timer);
+  revealed = null;
+  el("maskedIp").textContent = "••••";
+}
+async function showPage(number) {
+  const current = ++revision;
+  page = number;
+  el("recordNumber").textContent = String(number);
+  el("maskedIp").textContent = "••••";
+  el("previousPage").disabled = number === 1;
+  el("nextPage").disabled = number === 2;
+  const session = revealed;
+  if (!session || Date.now() >= session.until) { lockList(); return; }
+  try {
+    const { record } = await request(session.id + "/record?page=" + number);
+    if (current !== revision) return;
+    const plain = await read(session.key,session.id + (number === 1 ? "/record" : "/record/2"),record);
+    if (current === revision && session === revealed && Date.now() < session.until) {
+      el("maskedIp").textContent = syntheticIp(plain);
+    }
+  } catch (error) {
+    if (current !== revision) return;
+    lockList();
+    throw error;
+  }
+}
+async function openList(id,key) {
+  lockList();
+  revealed = {id,key,until:Date.now()+ttl};
+  timer = setTimeout(lockList,ttl);
+  await showPage(1);
+}
 const random = () => crypto.getRandomValues(new Uint8Array(32));
 let a = null, b = null, verifiedInvite = null, registered = null, readChallenge = null, serverRead = null;
 const invitePattern = /^[a-f0-9]{64}$/;
@@ -25,7 +66,7 @@ function step(id, run) {
     status.textContent = "処理中";
     try { await run(); }
     catch (error) { status.textContent = error.message; }
-    finally { button.disabled = false; }
+    finally { button.disabled = id === "previousPage" ? page === 1 : id === "nextPage" ? page === 2 : false; }
   });
 }
 async function start() {
@@ -50,8 +91,9 @@ async function start() {
       if (pending.state !== "requested" || !pending.request) throw Error("Bの申請はまだ届いていません");
       const vault = await newVault();
       const approval = await seal(pending.request.publicKey, a.id + "/approval", JSON.stringify(vault.privateKey));
-      const record = await seal(vault.publicKey, a.id + "/record", fixture);
-      await request(a.id + "/approve","POST",{approval,record});
+      const record = await seal(vault.publicKey,a.id + "/record",makeRecord("192.0.2."));
+      const nextRecord = await seal(vault.publicKey,a.id + "/record/2",makeRecord("198.51.100."));
+      await request(a.id + "/approve","POST",{approval,record,nextRecord});
       status.textContent = "承認済み。Bが受け取れます";
     });
     step("revoke", async () => {
@@ -63,6 +105,10 @@ async function start() {
       status.textContent = "権限を取り消しました";
     });
   } else {
+    for (const event of ["pagehide","freeze"]) addEventListener(event,lockList);
+    step("previousPage", async () => { await showPage(1); status.textContent = "1ページ目"; });
+    step("nextPage", async () => { await showPage(2); status.textContent = "2ページ目"; });
+    step("lockList", async () => { lockList(); status.textContent = "IPを隠しました"; });
     step("check", async () => {
       if (registered) throw Error("パスキー登録済みです。2cを押してください");
       const id = el("invitation").value.trim();
@@ -122,9 +168,10 @@ async function start() {
       const transitKey = await unlock(b.transitBox,secret,b.id + "/transit");
       const key = JSON.parse(await read(transitKey,b.id + "/approval",approval));
       const log = await read(key,b.id + "/record",record);
-      if (log !== fixture) throw Error("架空ログが一致しません");
+      syntheticIp(log);
       await request(b.id + "/receipt","POST",{});
-      status.textContent = (b.mode === "server" ? "暗号化した鍵をサーバーに保存。復号成功：" : "復号成功：") + log;
+      await openList(b.id,key);
+      status.textContent = b.mode === "server" ? "暗号化した鍵をサーバーに保存。復号成功" : "復号成功";
     });
     step("prepareRead", async () => {
       serverRead = null;
@@ -154,9 +201,10 @@ async function start() {
       const transitKey = await unlock(transitBox,secret,id + "/transit");
       const key = JSON.parse(await read(transitKey,id + "/approval",approval));
       const log = await read(key,id + "/record",record);
-      if (log !== fixture) throw Error("架空ログが一致しません");
+      syntheticIp(log);
       serverRead = null;
-      status.textContent = "サーバー保管の鍵で復号成功：" + log;
+      await openList(id,key);
+      status.textContent = "サーバー保管の鍵で復号成功";
     });
   }
 }

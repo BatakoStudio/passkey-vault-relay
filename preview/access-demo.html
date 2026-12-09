@@ -18,6 +18,12 @@
 <h3>サーバー保管した鍵をもう一度使う</h3>
 <button id="prepareRead">5a. サーバーから読み出す準備</button>
 <button id="authenticateRead" disabled>5b. パスキーで本人確認</button>
-<button id="openRead" disabled>5c. パスキーで復号</button></section>
+<button id="openRead" disabled>5c. パスキーで復号</button>
+<h3>架空ログ一覧</h3>
+<table><thead><tr><th>ログ</th><th>IP</th></tr></thead>
+<tbody><tr><td id="recordNumber">1</td><td id="maskedIp">••••</td></tr></tbody></table>
+<button id="previousPage" disabled>前のページ</button>
+<button id="nextPage">次のページ</button>
+<button id="lockList">IPを隠す</button></section>
 <output id="status" role="status"></output>
 <script type="module" src="/__relay-demo/client.js"></script></html>

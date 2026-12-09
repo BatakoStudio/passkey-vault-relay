@@ -130,11 +130,19 @@ test("signed identities and the intended receiver are required for all access-pr
   const application = {publicKey:Array.from(new Uint8Array(await crypto.subtle.exportKey("spki",keys.publicKey))),
     server:{challengeId:registration.challengeId,registration:registeredPasskey,prfSalt:Array(32).fill(6),transitBox}};
   assert.equal((await send(pathServer("apply"),{method:"POST",token:b,body:application}))[0],201);
-  assert.equal((await send(pathServer("approve"),{method:"POST",token:a,body}))[0],200);
+  const nextRecord = {...blob,iv:Array(12).fill(12)};
+  assert.equal((await send(pathServer("approve"),{method:"POST",token:a,body:{...body,nextRecord:{}}}))[0],400);
+  assert.equal((await send(pathServer("approve"),{method:"POST",token:a,body:{...body,nextRecord}}))[0],200);
+  assert.deepEqual(await send(pathServer("collect"),{token:b}),[200,body]);
+  assert.equal((await send(pathServer("record")+"?page=2",{token:b}))[0],403);
   assert.equal((await send(pathServer("receipt"),{method:"POST",token:b}))[0],200);
   const storedHandoff = await db.prepare("SELECT approval,request FROM handoff WHERE id=?").bind(serverInvite.id).first();
   assert.deepEqual(storedHandoff,{approval:null,request:null},"Temporary copies are removed");
   assert.equal((await send(pathServer("collect"),{token:b}))[0],409,"No access through the temporary endpoint after receipt");
+  assert.deepEqual(await send(pathServer("record")+"?page=1",{token:b}),[200,{record:blob}]);
+  assert.deepEqual(await send(pathServer("record")+"?page=2",{token:b}),[200,{record:nextRecord}]);
+  assert.equal((await send(pathServer("record")+"?page=2",{token:c}))[0],403);
+  assert.equal((await send(pathServer("record")+"?page=3",{token:b}))[0],404);
 
   const assertionFor = (options,counter) => {
     const client = clientData("webauthn.get",options.challenge);
@@ -154,6 +162,7 @@ test("signed identities and the intended receiver are required for all access-pr
   assert.equal((await send("server/read",{method:"POST",token:b,body:lookup}))[0],403,"Challenge cannot be reused");
   assert.equal((await send(pathServer("revoke"),{method:"POST",token:a}))[0],200);
   assert.equal(await db.prepare("SELECT 1 FROM server_key WHERE handoff_id=?").bind(serverInvite.id).first(),null);
+  assert.equal((await send(pathServer("record")+"?page=2",{token:b}))[0],403);
   const [, after] = await send("server/read-options",{method:"POST",token:b});
   assert.equal((await send("server/read",{method:"POST",token:b,
     body:{challengeId:after.challengeId,assertion:assertionFor(after.options,2)}}))[0],403);
