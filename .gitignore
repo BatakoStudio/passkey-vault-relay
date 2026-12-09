@@ -2,3 +2,7 @@ node_modules/
 .wrangler/
 .dev.vars*
 .env*
+
+# Local account and npm pack artifacts
+wrangler.deploy.jsonc
+*.tgz
