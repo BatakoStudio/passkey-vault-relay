@@ -58,6 +58,9 @@ export function createWorker({ resolveKeys } = {}) {
               (method === "POST" && origin !== config.origin)) return err("origin rejected", 403);
           actor = await accessIdentity(request, config, resolveKeys);
           if (!actor) return err("authentication required", 401);
+          if (config.approvers.size === 0 && !(method === "GET" && url.pathname === "/api/relay/me")) {
+            return err("not authorized", 403);
+          }
           env = { ...env, PROBE_ORIGIN: config.origin };
         } else if (origin && origin !== url.origin && origin !== env.PROBE_ORIGIN) {
           return err("origin rejected", 403);

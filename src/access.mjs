@@ -6,7 +6,8 @@ const remoteKeys = new Map();
 export function accessConfig(env) {
   const issuer = new URL(env.ACCESS_TEAM_ORIGIN);
   const origin = new URL(env.RELAY_ACCESS_ORIGIN);
-  const approvers = (env.RELAY_APPROVER_SUBJECTS ?? "").split(",").map(s => s.trim());
+  const approverSetting = env.RELAY_APPROVER_SUBJECTS?.trim();
+  const approvers = approverSetting ? approverSetting.split(",").map(s => s.trim()) : [];
   if (!/^https:\/\/[a-z0-9-]+\.cloudflareaccess\.com$/.test(issuer.origin) ||
       issuer.origin !== env.ACCESS_TEAM_ORIGIN ||
       origin.protocol !== "https:" || origin.origin !== env.RELAY_ACCESS_ORIGIN ||

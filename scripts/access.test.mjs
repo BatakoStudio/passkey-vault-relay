@@ -42,6 +42,12 @@ test("signed identities and the intended receiver are required for all access-pr
   }
   const [a,b,c,d]=await Promise.all([jwt(approver),jwt(receiver),jwt(unrelated),jwt(nonOwner)]);
   const invite={ mode:"device",recipientSubject:receiver };
+  const bootstrap = { ...base, RELAY_DB:undefined, RELAY_APPROVER_SUBJECTS:undefined };
+  assert.deepEqual(await send("me",{token:a,env:bootstrap}),[200,{subject:approver,canApprove:false}]);
+  assert.equal((await send("me",{env:bootstrap}))[0],401);
+  assert.equal((await send("new",{method:"POST",token:a,body:invite,env:bootstrap}))[0],403);
+  assert.equal((await send("server/read-options",{method:"POST",token:a,env:bootstrap}))[0],403);
+  assert.equal((await send("me",{token:a,env:{...bootstrap,RELAY_APPROVER_SUBJECTS:"manager-a,"}}))[0],500);
   assert.deepEqual(await send("me",{token:b}),[200,{subject:receiver,canApprove:false}]);
   assert.deepEqual(await send("me",{token:a}),[200,{subject:approver,canApprove:true}]);
   assert.equal((await send("me"))[0],401);
