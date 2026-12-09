@@ -48,3 +48,26 @@ Bが新しいログを取得・復号できず、AとCが読めること、お�
 暗号化バックアップとオフライン復旧キーだけを別のプロセスに渡して復旧し、別のC用の権限を登録します。
 Cは保存した鍵で過去ログを読め、受け渡しコピーは削除済みです。誤った復旧キーや改ざんしたバックアップは拒否します。
 本番アカウントの権限を復旧するAPIや、実パスキーでCを登録し直す本番画面は未実装です。
+
+## Cloudflare反映用の動作確認
+
+`wrangler.smoke.jsonc` は、実験用の鍵配布APIを含まない独立した確認用Workerです。
+`GET /healthz` がD1に接続し、必要なスキーマが揃えば200を返します。ほかのルートでは何も提供しません。
+実データ・シークレット・固定のアカウントIDやD1 IDは不要です。`npm run test:cloudflare-smoke` と
+`npm run check:cloudflare-smoke` でローカル検証とドライランを行います。
+
+実際にCloudflareへ反映する場合は、許可を得てから、検証専用のWorker・D1に対して
+`npx wrangler deploy --config wrangler.smoke.jsonc`、次に
+`npx wrangler d1 migrations apply RELAY_DB --remote --config wrangler.smoke.jsonc` を使います。
+先にCloudflareでバインディングが作成されていることを確認し、既存のサービスや本番D1を指定しません。
+最後に検証用URLの `GET /healthz` を確認します。これはCloudflareとD1の接続テストで、
+本番で鍵を受け渡せることやDeploy to Cloudflareボタンの動作を確認するものではありません。
+
+### GitHub上のボタンで接続だけを検証
+
+[![Deploy to Cloudflare](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https%3A%2F%2Fgithub.com%2FBatakoStudio%2Fpasskey-vault-relay%2Ftree%2Fmain%2Fcloudflare-button-smoke)
+
+このボタンの対象は独立した `cloudflare-button-smoke` ディレクトリです。
+鍵受け渡しAPI、SDK、実データはデプロイされません。WorkerとD1を作り、
+初期マイグレーション後に `GET /healthz` が正常になるかだけを確認します。
+GitHubに対象のコミットを反映する必要があります。ほかの人にもボタンから導入してもらうには公開リポジトリが必要です。

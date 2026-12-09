@@ -1,0 +1,14 @@
+{
+  "name": "passkey-vault-relay-smoke",
+  "main": "src/cloudflare-smoke.mjs",
+  "compatibility_date": "2026-12-09",
+  "workers_dev": true,
+  "preview_urls": false,
+  "d1_databases": [
+    {
+      "binding": "RELAY_DB",
+      "database_name": "passkey-vault-relay-smoke",
+      "migrations_dir": "migrations"
+    }
+  ]
+}

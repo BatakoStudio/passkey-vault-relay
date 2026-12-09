@@ -1,0 +1,11 @@
+{
+  "name": "passkey-vault-relay-button-smoke",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "wrangler d1 migrations apply RELAY_DB --local && wrangler dev --local --ip 127.0.0.1",
+    "deploy": "wrangler d1 migrations apply RELAY_DB --remote && wrangler deploy"
+  },
+  "devDependencies": { "wrangler": "4.171.0" }
+}

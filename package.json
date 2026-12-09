@@ -3,13 +3,21 @@
   "version": "0.0.0",
   "type": "module",
   "private": true,
-  "engines": { "node": ">=22.16" },
+  "engines": {
+    "node": ">=22.16"
+  },
   "scripts": {
     "db:local": "wrangler d1 migrations apply RELAY_DB --config wrangler.local.jsonc --local",
     "dev": "npm run db:local && wrangler dev --config wrangler.local.jsonc --local --ip 127.0.0.1",
     "check:bundle": "node scripts/check-bundle.mjs",
-    "test": "node scripts/smoke.mjs"
+    "test": "node scripts/smoke.mjs",
+    "test:cloudflare-smoke": "node scripts/smoke-cloudflare.mjs",
+    "check:cloudflare-smoke": "node scripts/check-bundle.mjs --smoke"
   },
-  "dependencies": { "@simplewebauthn/server": "13.3.3" },
-  "devDependencies": { "wrangler": "4.171.0" }
+  "dependencies": {
+    "@simplewebauthn/server": "13.3.3"
+  },
+  "devDependencies": {
+    "wrangler": "4.171.0"
+  }
 }
