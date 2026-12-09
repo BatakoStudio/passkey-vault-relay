@@ -1,11 +1,11 @@
 import { grant, newVault, read, seal, unlock } from "@batakostudio/passkey-vault/crypto";
-import { readPasskeyPrf } from "@batakostudio/passkey-vault/passkey";
+import { authenticatePasskey, readPasskeyPrf, registerPasskey } from "@batakostudio/passkey-vault/passkey";
 
 const el = id => document.getElementById(id);
 const status = el("status");
 const fixture = "synthetic@example.invalid / 192.0.2.1";
 const random = () => crypto.getRandomValues(new Uint8Array(32));
-let a = null, b = null, verifiedInvite = null, registered = null;
+let a = null, b = null, verifiedInvite = null, registered = null, readChallenge = null, serverRead = null;
 const invitePattern = /^[a-f0-9]{64}$/;
 const subjectPattern = /^[A-Za-z0-9_-]{1,128}$/;
 
@@ -38,7 +38,7 @@ async function start() {
       const recipientSubject = el("recipient").value.trim();
       if (!subjectPattern.test(recipientSubject) || recipientSubject === subject) throw Error("BのIDを入力してください");
       if (a) throw Error("新しい招待を作る前に、現在の権限を取り消してください");
-      a = await request("new","POST",{mode:"device",recipientSubject});
+      a = await request("new","POST",{mode:el("mode").value,recipientSubject});
       el("code").textContent = a.id;
       el("approve").disabled = false;
       el("revoke").disabled = false;
@@ -68,8 +68,8 @@ async function start() {
       const id = el("invitation").value.trim();
       if (!invitePattern.test(id)) throw Error("Aから受け取った招待コードを入力してください");
       const {mode} = await request(id + "/mode");
-      if (mode !== "device") throw Error("この画面は端末保管方式だけを検証します");
-      verifiedInvite = id;
+      const registration = mode === "server" ? await request(id + "/registration-options","POST",{}) : null;
+      verifiedInvite = {id,mode,registration};
       el("invitation").readOnly = true;
       el("register").disabled = false;
       status.textContent = "招待を確認しました。2bを押してください";
@@ -78,14 +78,24 @@ async function start() {
       if (!verifiedInvite) throw Error("先に2aで招待を確認してください");
       if (registered) throw Error("パスキー登録済みです。2cを押してください");
       if (!document.hasFocus()) throw Error("登録：Bのウィンドウを手前にして2bを押してください");
-      const credential = await navigator.credentials.create({ publicKey:{
+      const {id,mode,registration} = verifiedInvite;
+      let credentialId, serverRegistration;
+      if (registration) {
+        const made = await registerPasskey(registration.options)
+          .catch(error => { throw Error("パスキー登録：" + error.message); });
+        credentialId = made.rawId;
+        serverRegistration = {challengeId:registration.challengeId,registration:made.registration};
+      } else {
+        const credential = await navigator.credentials.create({ publicKey:{
         rp:{name:"Passkey Vault Relay 実機検証"},
-        user:{id:random(),name:"relay-demo-" + verifiedInvite.slice(0,10),displayName:"Relay 実機検証 B"},
+        user:{id:random(),name:"relay-demo-" + id.slice(0,10),displayName:"Relay 実機検証 B"},
         challenge:random(), pubKeyCredParams:[{type:"public-key",alg:-7},{type:"public-key",alg:-257}],
         authenticatorSelection:{residentKey:"required",userVerification:"required"},attestation:"none",
       }}).catch(error => { throw Error("パスキー登録：" + error.message); });
-      if (!credential) throw Error("パスキーの登録がキャンセルされました");
-      registered = {id:verifiedInvite,credentialId:credential.rawId};
+        if (!credential) throw Error("パスキーの登録がキャンセルされました");
+        credentialId = credential.rawId;
+      }
+      registered = {id,mode,credentialId,serverRegistration};
       el("apply").disabled = false;
       status.textContent = "パスキーを登録しました。2cを押してください";
     });
@@ -93,13 +103,14 @@ async function start() {
       if (!registered) throw Error("先に2bでパスキーを登録してください");
       if (b) throw Error("この画面ではすでに申請済みです");
       if (!document.hasFocus()) throw Error("申請：Bのウィンドウを手前にして2cを押してください");
-      const {id,credentialId} = registered;
+      const {id,mode,credentialId,serverRegistration} = registered;
       const salt = random();
       const secret = await readPasskeyPrf({id:credentialId,salt}).catch(error => { throw Error("パスキー認証：" + error.message); });
       const transit = await newVault();
       const transitBox = await grant(transit.privateKey,secret,id + "/transit");
-      await request(id + "/apply","POST",{publicKey:transit.publicKey});
-      b = {id,credentialId,salt,transitBox};
+      const server = serverRegistration ? {...serverRegistration, prfSalt:Array.from(salt), transitBox} : undefined;
+      await request(id + "/apply","POST",{publicKey:transit.publicKey,server});
+      b = {id,mode,credentialId,salt,transitBox};
       el("collect").disabled = false;
       status.textContent = "申請済み。Aが承認したら鍵を開いてください";
     });
@@ -113,7 +124,39 @@ async function start() {
       const log = await read(key,b.id + "/record",record);
       if (log !== fixture) throw Error("架空ログが一致しません");
       await request(b.id + "/receipt","POST",{});
-      status.textContent = "復号成功：" + log;
+      status.textContent = (b.mode === "server" ? "暗号化した鍵をサーバーに保存。復号成功：" : "復号成功：") + log;
+    });
+    step("prepareRead", async () => {
+      serverRead = null;
+      readChallenge = null;
+      el("openRead").disabled = true;
+      el("authenticateRead").disabled = true;
+      readChallenge = await request("server/read-options","POST",{});
+      el("authenticateRead").disabled = false;
+      status.textContent = "読み出す準備ができました。5bを押してください";
+    });
+    step("authenticateRead", async () => {
+      if (!readChallenge) throw Error("先に5aを押してください");
+      if (!document.hasFocus()) throw Error("Bのウィンドウを手前にして5bを押してください");
+      const challenge = readChallenge;
+      const {rawId,assertion} = await authenticatePasskey(challenge.options);
+      readChallenge = null;
+      const reply = await request("server/read","POST",{challengeId:challenge.challengeId,assertion});
+      serverRead = {...reply,credentialId:rawId};
+      el("openRead").disabled = false;
+      status.textContent = "本人確認済み。5cを押してください";
+    });
+    step("openRead", async () => {
+      if (!serverRead) throw Error("先に5bで本人確認してください");
+      if (!document.hasFocus()) throw Error("Bのウィンドウを手前にして5cを押してください");
+      const {id,credentialId,salt,transitBox,approval,record} = serverRead;
+      const secret = await readPasskeyPrf({id:credentialId,salt:new Uint8Array(salt)});
+      const transitKey = await unlock(transitBox,secret,id + "/transit");
+      const key = JSON.parse(await read(transitKey,id + "/approval",approval));
+      const log = await read(key,id + "/record",record);
+      if (log !== fixture) throw Error("架空ログが一致しません");
+      serverRead = null;
+      status.textContent = "サーバー保管の鍵で復号成功：" + log;
     });
   }
 }

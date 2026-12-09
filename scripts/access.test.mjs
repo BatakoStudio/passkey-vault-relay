@@ -1,4 +1,6 @@
 import assert from "node:assert/strict";
+import { createHash, generateKeyPairSync, randomBytes, sign } from "node:crypto";
+import { isoCBOR } from "@simplewebauthn/server/helpers";
 import { readFile } from "node:fs/promises";
 import { test } from "node:test";
 import { createLocalJWKSet, exportJWK, generateKeyPair, SignJWT } from "jose";
@@ -94,4 +96,66 @@ test("signed identities and the intended receiver are required for all access-pr
   assert.equal((await send("server/read",{method:"POST",token:c,body:{challengeId:challenge.challengeId}}))[0],403);
   const saved=await db.prepare("SELECT handoff_id FROM passkey_challenge WHERE id=?").bind(challenge.challengeId).first();
   assert.equal(saved.handoff_id,receiver,"B's verification challenge must not be consumed by C");
+  const [serverCreated, serverInvite] = await send("new",{
+    method:"POST",token:a,body:{mode:"server",recipientSubject:receiver}
+  });
+  assert.equal(serverCreated,201);
+  const pathServer = action => serverInvite.id + "/" + action;
+  assert.equal((await send(pathServer("registration-options"),{method:"POST",token:c}))[0],403);
+  const [optionsStatus, registration] = await send(pathServer("registration-options"),{method:"POST",token:b});
+  assert.equal(optionsStatus,200);
+
+  // A disposable software authenticator, with a real signature verified by the Worker.
+  const passkey = generateKeyPairSync("ec",{namedCurve:"prime256v1"});
+  const jwkPasskey = passkey.publicKey.export({format:"jwk"});
+  const fromURL = value => Buffer.from(value,"base64url");
+  const toURL = value => Buffer.from(value).toString("base64url");
+  const hash = value => createHash("sha256").update(value).digest();
+  const idPasskey = randomBytes(32);
+  const credentialId = toURL(idPasskey);
+  const clientData = (type, challenge) => Buffer.from(JSON.stringify({type,challenge,origin,crossOrigin:false}));
+  const flags = (value, counter) => {
+    const bytes = Buffer.alloc(5);
+    bytes[0] = value;
+    bytes.writeUInt32BE(counter,1);
+    return bytes;
+  };
+  const rpHash = hash(new URL(origin).hostname);
+  const coseKey = isoCBOR.encode(new Map([[1,2],[3,-7],[-1,1],[-2,fromURL(jwkPasskey.x)],[-3,fromURL(jwkPasskey.y)]]));
+  const attestedData = Buffer.concat([rpHash,flags(0x45,0),Buffer.alloc(16),Buffer.from([0,32]),idPasskey,coseKey]);
+  const attestation = isoCBOR.encode(new Map([["fmt","none"],["attStmt",new Map()],["authData",attestedData]]));
+  const registeredPasskey = {id:credentialId,rawId:credentialId,type:"public-key",clientExtensionResults:{},
+    response:{clientDataJSON:toURL(clientData("webauthn.create",registration.options.challenge)),attestationObject:toURL(attestation)}};
+  const transitBox = {salt:Array(32).fill(7),iv:Array(12).fill(8),blob:Array(48).fill(9)};
+  const application = {publicKey:Array.from(new Uint8Array(await crypto.subtle.exportKey("spki",keys.publicKey))),
+    server:{challengeId:registration.challengeId,registration:registeredPasskey,prfSalt:Array(32).fill(6),transitBox}};
+  assert.equal((await send(pathServer("apply"),{method:"POST",token:b,body:application}))[0],201);
+  assert.equal((await send(pathServer("approve"),{method:"POST",token:a,body}))[0],200);
+  assert.equal((await send(pathServer("receipt"),{method:"POST",token:b}))[0],200);
+  const storedHandoff = await db.prepare("SELECT approval,request FROM handoff WHERE id=?").bind(serverInvite.id).first();
+  assert.deepEqual(storedHandoff,{approval:null,request:null},"Temporary copies are removed");
+  assert.equal((await send(pathServer("collect"),{token:b}))[0],409,"No access through the temporary endpoint after receipt");
+
+  const assertionFor = (options,counter) => {
+    const client = clientData("webauthn.get",options.challenge);
+    const auth = Buffer.concat([rpHash,flags(0x05,counter)]);
+    const signature = sign("sha256",Buffer.concat([auth,hash(client)]),passkey.privateKey);
+    return {id:credentialId,rawId:credentialId,type:"public-key",clientExtensionResults:{},
+      response:{clientDataJSON:toURL(client),authenticatorData:toURL(auth),signature:toURL(signature)}};
+  };
+  const [, challengeB] = await send("server/read-options",{method:"POST",token:b});
+  const lookup = {challengeId:challengeB.challengeId,assertion:assertionFor(challengeB.options,1)};
+  const [, challengeC] = await send("server/read-options",{method:"POST",token:c});
+  assert.equal((await send("server/read",{method:"POST",token:c,
+    body:{challengeId:challengeC.challengeId,assertion:assertionFor(challengeC.options,1)}}))[0],403);
+  const [readStatus, fromServer] = await send("server/read",{method:"POST",token:b,body:lookup});
+  assert.equal(readStatus,200);
+  assert.deepEqual(fromServer,{id:serverInvite.id,salt:application.server.prfSalt,transitBox,approval:blob,record:blob});
+  assert.equal((await send("server/read",{method:"POST",token:b,body:lookup}))[0],403,"Challenge cannot be reused");
+  assert.equal((await send(pathServer("revoke"),{method:"POST",token:a}))[0],200);
+  assert.equal(await db.prepare("SELECT 1 FROM server_key WHERE handoff_id=?").bind(serverInvite.id).first(),null);
+  const [, after] = await send("server/read-options",{method:"POST",token:b});
+  assert.equal((await send("server/read",{method:"POST",token:b,
+    body:{challengeId:after.challengeId,assertion:assertionFor(after.options,2)}}))[0],403);
+
 });
