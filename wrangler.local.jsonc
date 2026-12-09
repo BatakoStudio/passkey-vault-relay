@@ -1,0 +1,11 @@
+{
+  "name": "passkey-relay-local-preview",
+  "main": "src/worker.mjs",
+  "compatibility_date": "2026-12-09",
+  "workers_dev": false,
+  "preview_urls": false,
+  "vars": { "LOCAL_RELAY": "1" },
+  "d1_databases": [
+    { "binding": "RELAY_DB", "database_name": "passkey-relay-local", "migrations_dir": "migrations" }
+  ]
+}
