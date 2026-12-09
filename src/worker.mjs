@@ -37,16 +37,40 @@ async function body(request) {
   }
 }
 
+const landingHtml = `<!doctype html>
+<html lang="ja"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Passkey Vault Relay</title>
+<main>
+  <h1>Passkey Vault Relay</h1>
+  <p>復号鍵をサーバーに預けず、許可した人に暗号化した鍵を渡すためのAPIです。</p>
+  <p>鍵を開く処理とデータの復号は利用アプリ側で行います。</p>
+  <p><a href="https://github.com/BatakoStudio/passkey-vault-relay#readme">使い方と導入手順</a></p>
+</main></html>`;
+
+function landing(method) {
+  const headers = {
+    "allow": "GET, HEAD",
+    "cache-control": "no-store",
+    "content-type": "text/html; charset=utf-8",
+    "content-security-policy": "default-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
+    "referrer-policy": "no-referrer",
+    "x-content-type-options": "nosniff",
+  };
+  const allowed = method === "GET" || method === "HEAD";
+  return new Response(method === "GET" ? landingHtml : null, { status: allowed ? 200 : 405, headers });
+}
+
 // Production-like access is opt-in and cannot coexist with the synthetic local harness.
 export function createWorker({ resolveKeys } = {}) {
   return {
     async fetch(request, env) {
       const url = new URL(request.url);
       if (!url.pathname.startsWith("/api/relay/")) {
-        return env.ASSETS ? env.ASSETS.fetch(request) : err("not found", 404);
+        if (url.pathname === "/") return landing(request.method);
+        return err("not found", 404);
       }
       const local = env.LOCAL_RELAY === "1";
-      const access = env.RELAY_AUTH_MODE === "access-preview";
+      const access = ["access", "access-preview"].includes(env.RELAY_AUTH_MODE);
       if (local === access || (env.RELAY_AUTH_MODE && !access)) return err("not found", 404);
       const method = request.method;
       const origin = request.headers.get("origin");
@@ -71,7 +95,7 @@ export function createWorker({ resolveKeys } = {}) {
       }
     },
     async scheduled(_controller, env) {
-      if (env.LOCAL_RELAY === "1" || env.RELAY_AUTH_MODE === "access-preview") await expire(env.RELAY_DB);
+      if (env.LOCAL_RELAY === "1" || ["access", "access-preview"].includes(env.RELAY_AUTH_MODE)) await expire(env.RELAY_DB);
     },
   };
 }

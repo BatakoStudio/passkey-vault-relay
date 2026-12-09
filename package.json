@@ -13,7 +13,8 @@
     "test": "node scripts/smoke.mjs",
     "test:cloudflare-smoke": "node scripts/smoke-cloudflare.mjs",
     "check:cloudflare-smoke": "node scripts/check-bundle.mjs --smoke",
-    "test:access": "node --test scripts/access.test.mjs"
+    "test:access": "node --test scripts/access.test.mjs",
+    "test:entry": "node --test scripts/entry.test.mjs"
   },
   "dependencies": {
     "@simplewebauthn/server": "13.3.3",
