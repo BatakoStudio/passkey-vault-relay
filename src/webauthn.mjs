@@ -38,9 +38,9 @@ async function take(db, purpose, handoff, id) {
 
 export async function makeRegistration(db, rp, invitation) {
   const options = await generateRegistrationOptions({
-    rpName: "Zatubaku 中継テスト", rpID: rp.expectedRPID,
-    userName: "test-b-" + invitation.slice(0, 10),
-    userDisplayName: "テスト管理者 B（サーバー保管）",
+    rpName: "Passkey Vault Relay", rpID: rp.expectedRPID,
+    userName: "relay-" + invitation.slice(0, 10),
+    userDisplayName: "Passkey Vault " + invitation.slice(0, 10),
     userID: crypto.getRandomValues(new Uint8Array(32)), attestationType: "none",
     authenticatorSelection: { residentKey: "required", userVerification: "required" },
     supportedAlgorithmIDs: [-7, -257],
@@ -85,9 +85,9 @@ export async function readAfterAuthentication(db, rp, value, subject = null) {
   const updated = await one(db, "UPDATE server_key SET counter=? WHERE credential_id=? AND counter=? AND EXISTS(SELECT 1 FROM handoff h WHERE h.id=server_key.handoff_id AND h.revoked_at IS NULL AND h.state='received') RETURNING handoff_id",
     checked.authenticationInfo.newCounter, id, row.counter);
   if (!updated) return null;
-  const { iv, key, contents } = JSON.parse(row.record);
+  const record = row.record ? JSON.parse(row.record) : null;
   return {
     id: row.handoff_id, salt: JSON.parse(row.prf_salt), transitBox: JSON.parse(row.transit_box),
-    approval: JSON.parse(row.approved_box), record: { iv, key, contents }
+    approval: JSON.parse(row.approved_box), record: record ? { iv: record.iv, key: record.key, contents: record.contents } : null
   };
 }

@@ -23,14 +23,14 @@ test("signed identities and the intended receiver are required for all access-pr
   }));
   t.after(()=>mf.dispose());
   const db = await mf.getD1Database("RELAY_DB");
-  for (const name of ["0001_relay","0002_server_key","0003_revocation","0004_identity"]) {
+  for (const name of ["0001_relay","0002_server_key","0003_revocation","0004_identity","0005_expired_grants"]) {
     const sql=await readFile(new URL("../migrations/"+name+".sql",import.meta.url),"utf8");
     for(const statement of sql.trim().split(/;\n\s*(?=CREATE|ALTER)/)) {
       await db.prepare(statement).run();
     }
   }
   const worker = createWorker({resolveKeys:jwks});
-  const base = { RELAY_DB:db, RELAY_AUTH_MODE:"access-preview", ACCESS_TEAM_ORIGIN:issuer,
+  const base = { RELAY_DB:db, RELAY_AUTH_MODE:"access", ACCESS_TEAM_ORIGIN:issuer,
     ACCESS_AUDIENCE:audience, RELAY_ACCESS_ORIGIN:origin, RELAY_APPROVER_SUBJECTS:[approver,nonOwner].join(",") };
   async function send(path,{ method="GET",token,body,requestOrigin=origin, env=base, bearer }={}) {
     const headers = new Headers();
@@ -52,6 +52,8 @@ test("signed identities and the intended receiver are required for all access-pr
   assert.equal((await send("me",{token:a,env:{...bootstrap,RELAY_APPROVER_SUBJECTS:"manager-a,"}}))[0],500);
   assert.deepEqual(await send("me",{token:b}),[200,{subject:receiver,canApprove:false}]);
   assert.deepEqual(await send("me",{token:a}),[200,{subject:approver,canApprove:true}]);
+  assert.deepEqual(await send("me",{token:a,env:{...base,RELAY_AUTH_MODE:"access-preview"}}),
+    [200,{subject:approver,canApprove:true}]);
   assert.equal((await send("me"))[0],401);
   for (const invalid of [undefined, await jwt(approver,{key:wrongKey.privateKey}), await jwt(approver,{aud:"b".repeat(64)}),
     await jwt(approver,{iss:"https://other.cloudflareaccess.com"}),await jwt(approver,{ exp:Math.floor(Date.now()/1000)-60 })]) {
@@ -151,6 +153,27 @@ test("signed identities and the intended receiver are required for all access-pr
     return {id:credentialId,rawId:credentialId,type:"public-key",clientExtensionResults:{},
       response:{clientDataJSON:toURL(client),authenticatorData:toURL(auth),signature:toURL(signature)}};
   };
+  // A distinct expired server handoff cannot leave a retained transit box.
+  const expired = "e".repeat(64);
+  await db.prepare("INSERT INTO handoff (id,owner_hash,expires,state,mode) VALUES (?,? ,0,'approved','server')")
+    .bind(expired,"synthetic").run();
+  await db.prepare("INSERT INTO server_key VALUES (?,?,?,0,?,?,?)")
+    .bind(expired,"unused-credential","[]","[]","{}","{}").run();
+  await worker.scheduled({},base);
+  assert.equal(await db.prepare("SELECT 1 FROM server_key WHERE handoff_id=?").bind(expired).first(),null);
+  assert.deepEqual(await db.prepare("SELECT state,approval,request FROM handoff WHERE id=?").bind(expired).first(),
+    {state:"expired",approval:null,request:null});
+
+  // General apps need not send their business records to the relay.
+  const [, keyOnly] = await send("new",{method:"POST",token:a,body:invite});
+  const route = action => keyOnly.id + "/" + action;
+  assert.equal((await send(route("apply"),{method:"POST",token:b,body:{publicKey}}))[0],201);
+  assert.equal((await send(route("approve"),{method:"POST",token:a,body:{approval:blob,nextRecord:blob}}))[0],400);
+  assert.equal((await send(route("approve"),{method:"POST",token:a,body:{approval:blob}}))[0],200);
+  assert.deepEqual(await send(route("collect"),{token:b}),[200,{approval:blob,record:null}]);
+  assert.equal((await send(route("receipt"),{method:"POST",token:b}))[0],200);
+  assert.equal((await send(route("record"),{token:b}))[0],404);
+
   const [, challengeB] = await send("server/read-options",{method:"POST",token:b});
   const lookup = {challengeId:challengeB.challengeId,assertion:assertionFor(challengeB.options,1)};
   const [, challengeC] = await send("server/read-options",{method:"POST",token:c});
