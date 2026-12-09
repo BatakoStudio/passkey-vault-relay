@@ -12,10 +12,12 @@
     "check:bundle": "node scripts/check-bundle.mjs",
     "test": "node scripts/smoke.mjs",
     "test:cloudflare-smoke": "node scripts/smoke-cloudflare.mjs",
-    "check:cloudflare-smoke": "node scripts/check-bundle.mjs --smoke"
+    "check:cloudflare-smoke": "node scripts/check-bundle.mjs --smoke",
+    "test:access": "node --test scripts/access.test.mjs"
   },
   "dependencies": {
-    "@simplewebauthn/server": "13.3.3"
+    "@simplewebauthn/server": "13.3.3",
+    "jose": "6.3.1"
   },
   "devDependencies": {
     "wrangler": "4.171.0"

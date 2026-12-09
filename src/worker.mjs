@@ -1,3 +1,4 @@
+import { accessConfig, accessIdentity, isSubject } from "./access.mjs";
 import { rpFor, makeRegistration, checkRegistration, makeRead, readAfterAuthentication } from "./webauthn.mjs";
 
 const json = (data, status = 200) => Response.json(data, {
@@ -36,28 +37,42 @@ async function body(request) {
   }
 }
 
-// Synthetic-data harness only. Real administrator auth, durable audit identity and
-// deployment configuration belong in the integration layer, not this experiment.
-export default {
-  async fetch(request, env) {
-    const url = new URL(request.url);
-    if (!url.pathname.startsWith("/api/relay/")) {
-      return env.ASSETS ? env.ASSETS.fetch(request) : err("not found", 404);
-    }
-    if (env.LOCAL_RELAY !== "1") return err("not found", 404);
-    const method = request.method;
-    const origin = request.headers.get("origin");
-    if (origin && origin !== url.origin && origin !== env.PROBE_ORIGIN) return err("origin rejected", 403);
-    try {
-      return await handle(env.RELAY_DB, request, url, method, env);
-    } catch {
-      return err("relay failed", 500);
-    }
-  },
-  async scheduled(_controller, env) {
-    if (env.LOCAL_RELAY === "1") await expire(env.RELAY_DB);
-  },
-};
+// Production-like access is opt-in and cannot coexist with the synthetic local harness.
+export function createWorker({ resolveKeys } = {}) {
+  return {
+    async fetch(request, env) {
+      const url = new URL(request.url);
+      if (!url.pathname.startsWith("/api/relay/")) {
+        return env.ASSETS ? env.ASSETS.fetch(request) : err("not found", 404);
+      }
+      const local = env.LOCAL_RELAY === "1";
+      const access = env.RELAY_AUTH_MODE === "access-preview";
+      if (local === access || (env.RELAY_AUTH_MODE && !access)) return err("not found", 404);
+      const method = request.method;
+      const origin = request.headers.get("origin");
+      let actor = null;
+      try {
+        if (access) {
+          const config = accessConfig(env);
+          if (url.origin !== config.origin || (origin && origin !== config.origin) ||
+              (method === "POST" && origin !== config.origin)) return err("origin rejected", 403);
+          actor = await accessIdentity(request, config, resolveKeys);
+          if (!actor) return err("authentication required", 401);
+          env = { ...env, PROBE_ORIGIN: config.origin };
+        } else if (origin && origin !== url.origin && origin !== env.PROBE_ORIGIN) {
+          return err("origin rejected", 403);
+        }
+        return await handle(env.RELAY_DB, request, url, method, env, actor);
+      } catch {
+        return err("relay failed", 500);
+      }
+    },
+    async scheduled(_controller, env) {
+      if (env.LOCAL_RELAY === "1" || env.RELAY_AUTH_MODE === "access-preview") await expire(env.RELAY_DB);
+    },
+  };
+}
+export default createWorker();
 
 function expire(db) {
   return db.prepare(
@@ -65,42 +80,57 @@ function expire(db) {
   ).bind(time()).run();
 }
 
-async function handle(db, request, url, method, env) {
+async function handle(db, request, url, method, env, actor) {
+  if (method === "GET" && url.pathname === "/api/relay/me") {
+    return actor ? json({ subject: actor.subject, canApprove: actor.canApprove }) : err("not found", 404);
+  }
   await expire(db);
   if (method === "POST" && url.pathname === "/api/relay/server/read-options") {
-    return json(await makeRead(db, rpFor(url, env)));
+    return json(await makeRead(db, rpFor(url, env), actor?.subject ?? null));
   }
   if (method === "POST" && url.pathname === "/api/relay/server/read") {
     let payload;
     try { payload = await body(request); } catch { return err("invalid request", 400); }
-    const value = await readAfterAuthentication(db, rpFor(url, env), payload);
+    const value = await readAfterAuthentication(db, rpFor(url, env), payload, actor?.subject ?? null);
     return value ? json(value) : err("passkey verification failed", 403);
   }
   if (method === "POST" && url.pathname === "/api/relay/new") {
-    let mode = "device";
+    if (actor && !actor.canApprove) return err("not authorized", 403);
+    let payload = { mode: "device" };
     if (request.headers.has("content-type")) {
-      try { mode = (await body(request)).mode; } catch { return err("invalid request", 400); }
-      if (mode !== "device" && mode !== "server") return err("invalid mode", 400);
+      try { payload = await body(request); } catch { return err("invalid request", 400); }
+    }
+    const mode = payload?.mode;
+    if (mode !== "device" && mode !== "server") return err("invalid mode", 400);
+    const recipientSubject = actor ? payload.recipientSubject : null;
+    if (actor && (!isSubject(recipientSubject) || recipientSubject === actor.subject)) {
+      return err("valid recipient subject required", 400);
     }
     const id = randomToken();
     const owner = randomToken();
-    await db.prepare("INSERT INTO handoff (id,owner_hash,expires,state,mode) VALUES (?,?,?,'invited',?)")
-      .bind(id, await digest(owner), time() + 1800, mode).run();
-    return json({ id, owner, mode }, 201);
+    await db.prepare("INSERT INTO handoff (id,owner_hash,expires,state,mode,owner_subject,recipient_subject) VALUES (?,?,?,'invited',?,?,?)")
+      .bind(id, await digest(owner), time() + 1800, mode, actor?.subject ?? null, recipientSubject).run();
+    return json(actor ? { id, mode } : { id, owner, mode }, 201);
   }
   const match = /^\/api\/relay\/([a-f0-9]{64})\/(apply|status|approve|collect|receipt|record|history|mode|registration-options|revoke)$/.exec(url.pathname);
   if (!match) return err("not found", 404);
   const [, id, action] = match;
+  const row = await dbrow(db, "SELECT * FROM handoff WHERE id=?", id);
+  // An authenticated route never accepts a grant created in the local harness, or vice versa.
+  if (!row || Boolean(row.owner_subject) !== Boolean(actor)) return err("not authorized", 403);
+  const intended = !actor || row.recipient_subject === actor.subject;
   if ((action === "mode" && method === "GET") || (action === "registration-options" && method === "POST")) {
-    const invite = await dbrow(db, "SELECT mode FROM handoff WHERE id=? AND state='invited' AND revoked_at IS NULL", id);
-    if (!invite) return err("invite not available", 409);
+    if (!intended) return err("not authorized", 403);
+    if (row.state !== "invited" || row.revoked_at !== null) return err("invite not available", 409);
+    const invite = { mode: row.mode };
     if (action === "mode") return json(invite);
     return invite.mode === "server" ? json(await makeRegistration(db, rpFor(url, env), id))
       : err("registration not available", 409);
   }
   if (action === "apply" && method === "POST") {
-    const invite = await dbrow(db, "SELECT mode FROM handoff WHERE id=? AND state='invited' AND revoked_at IS NULL", id);
-    if (!invite) return err("invite not available", 409);
+    if (!intended) return err("not authorized", 403);
+    if (row.state !== "invited" || row.revoked_at !== null) return err("invite not available", 409);
+    const invite = { mode: row.mode };
     let req;
     try { req = await body(request); } catch { return err("invalid request", 400); }
     if (!bytes(req?.publicKey, 422, 550)) return err("invalid public key", 400);
@@ -121,19 +151,25 @@ async function handle(db, request, url, method, env) {
         db.prepare("INSERT INTO server_key (handoff_id,credential_id,credential_public_key,counter,prf_salt,transit_box) SELECT id,?,?,?,?,? FROM handoff WHERE id=? AND state='requested' AND recipient_hash=?")
           .bind(credential.id, credential.publicKey, credential.counter, credential.salt, credential.transit, id, hash),
       ]);
-      return result[1].meta.changes === 1 ? json({ recipient }, 201) : err("invite not available", 409);
+      return result[1].meta.changes === 1 ? json(actor ? { state: "requested" } : { recipient }, 201) : err("invite not available", 409);
     }
     const changed = await dbrow(db,
       "UPDATE handoff SET recipient_hash=?,request=?,state='requested' WHERE id=? AND state='invited' AND revoked_at IS NULL RETURNING id",
       await digest(recipient), JSON.stringify({ publicKey: req.publicKey }), id);
-    return changed ? json({ recipient }, 201) : err("invite not available", 409);
+    return changed ? json(actor ? { state: "requested" } : { recipient }, 201) : err("invite not available", 409);
   }
-  const token = request.headers.get("authorization")?.match(/^Bearer ([a-f0-9]{64})$/)?.[1];
-  if (!isToken(token)) return err("not authorized", 403);
-  const row = await dbrow(db, "SELECT * FROM handoff WHERE id=?", id);
-  const hash = await digest(token);
-  const owner = row?.owner_hash === hash, recipient = row?.recipient_hash === hash;
-  if (!row || (!owner && !recipient)) return err("not authorized", 403);
+  let owner, recipient;
+  if (actor) {
+    owner = actor.canApprove && row.owner_subject === actor.subject;
+    recipient = row.recipient_subject === actor.subject;
+  } else {
+    const token = request.headers.get("authorization")?.match(/^Bearer ([a-f0-9]{64})$/)?.[1];
+    if (!isToken(token)) return err("not authorized", 403);
+    const hash = await digest(token);
+    owner = row.owner_hash === hash;
+    recipient = row.recipient_hash === hash;
+  }
+  if (!owner && !recipient) return err("not authorized", 403);
   if (method === "GET" && action === "status" && owner) {
     return json({ state: row.revoked_at === null ? row.state : "revoked", request: row.request ? JSON.parse(row.request) : null });
   }
@@ -151,7 +187,11 @@ async function handle(db, request, url, method, env) {
     if (row.revoked_at !== null) {
       events.push({ actor: "A", recipient: "B", action: "revoked", occurred_at: row.revoked_at });
     }
-    return json(events);
+    return json(actor ? events.map(event => ({
+      ...event,
+      actor: event.actor === "A" ? row.owner_subject : event.actor === "B" ? row.recipient_subject : "server",
+      recipient: row.recipient_subject,
+    })) : events);
   }
   if (row.revoked_at !== null) return err("authorization revoked", 403);
   if (method === "POST" && action === "approve" && owner) {

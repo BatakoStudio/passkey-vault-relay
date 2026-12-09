@@ -71,3 +71,22 @@ Cは保存した鍵で過去ログを読め、受け渡しコピーは削除済�
 鍵受け渡しAPI、SDK、実データはデプロイされません。WorkerとD1を作り、
 初期マイグレーション後に `GET /healthz` が正常になるかだけを確認します。
 GitHubに対象のコミットを反映する必要があります。ほかの人にもボタンから導入してもらうには公開リポジトリが必要です。
+
+## 本番化の準備：本人確認付きの受け渡し
+
+既定ではAPIは有効になりません。Cloudflare Accessとつないだ検証段階は
+`RELAY_AUTH_MODE=access-preview` を使い、`LOCAL_RELAY` は同時に有効にしません。
+`ACCESS_TEAM_ORIGIN` はチームのHTTPSオリジン、`ACCESS_AUDIENCE` はアプリケーションのAUD、
+`RELAY_ACCESS_ORIGIN` は受け渡しWorkerのHTTPSオリジン、
+`RELAY_APPROVER_SUBJECTS` は承認可能なAccess本人識別子（JWTの `sub`）のカンマ区切りです。
+本番環境の具体的な設定値はリポジトリに追加しません。
+
+WorkerはCloudflare Accessの署名・発行元・宛先・期限を検証します。招待は作成時に
+`recipientSubject`（受取人はサインイン後に `GET /api/relay/me` で確認可能）を必須にし、作成者と指定された受取人以外には権限を渡しません。
+本人確認付きのモードは試験用ベアラートークンを使わず、過去のローカル実験用データにもアクセスしません。
+サーバー保管の再取得は、Access本人確認に加えてパスキー署名を検証します。
+履歴には正規の識別子が反映されます。
+
+`npm run test:access` はローカル署名とローカルD1で境界を検証します。
+実環境のCloudflare AccessおよびZatubakuのアカウントとの接続、運用時の鍵更新・復旧は未検証です。
+[Cloudflare Access JWT検証の公式ガイド](https://developers.cloudflare.com/cloudflare-one/access-controls/applications/http-apps/authorization-cookie/validating-json/)

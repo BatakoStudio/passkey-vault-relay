@@ -64,18 +64,18 @@ export async function checkRegistration(db, rp, invitation, value) {
   };
 }
 
-export async function makeRead(db, rp) {
+export async function makeRead(db, rp, subject = null) {
   const options = await generateAuthenticationOptions({
     rpID: rp.expectedRPID, userVerification: "required"
   });
-  return remember(db, "read", null, options);
+  return remember(db, "read", subject, options);
 }
 
-export async function readAfterAuthentication(db, rp, value) {
-  const saved = await take(db, "read", null, value?.challengeId);
+export async function readAfterAuthentication(db, rp, value, subject = null) {
+  const saved = await take(db, "read", subject, value?.challengeId);
   const id = value?.assertion?.id;
   if (!saved || typeof id !== "string" || !/^[A-Za-z0-9_-]{1,1400}$/.test(id)) return null;
-  const row = await one(db, "SELECT s.*, h.record FROM server_key s JOIN handoff h ON h.id=s.handoff_id WHERE s.credential_id=? AND h.state='received' AND h.revoked_at IS NULL AND s.approved_box IS NOT NULL", id);
+  const row = await one(db, "SELECT s.*, h.record FROM server_key s JOIN handoff h ON h.id=s.handoff_id WHERE s.credential_id=? AND h.state='received' AND h.revoked_at IS NULL AND s.approved_box IS NOT NULL AND h.recipient_subject IS ?", id, subject);
   if (!row) return null;
   const checked = await verifyAuthenticationResponse({
     response: value.assertion, ...rp, expectedChallenge: saved.challenge, requireUserVerification: true,
