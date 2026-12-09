@@ -7,6 +7,11 @@ import { createLocalJWKSet, exportJWK, generateKeyPair, SignJWT } from "jose";
 import { Miniflare, convertV4MiniflareOptions } from "miniflare";
 import { createWorker } from "../src/worker.mjs";
 
+import {
+  createVaultVersion, prepareVaultRotation, encryptVaultRecord, decryptVaultRecord,
+  createRecoveryBackup, restoreRecoveryBackup, newRecoveryKey, newVault, grant, unlock, seal, read,
+} from "../packages/passkey-vault/src/index.mjs";
+
 test("signed identities and the intended receiver are required for all access-preview relay steps", async t => {
   const origin = "https://relay.example.invalid";
   const issuer = "https://sample-tester.cloudflareaccess.com", audience = "a".repeat(64);
@@ -164,15 +169,48 @@ test("signed identities and the intended receiver are required for all access-pr
   assert.deepEqual(await db.prepare("SELECT state,approval,request FROM handoff WHERE id=?").bind(expired).first(),
     {state:"expired",approval:null,request:null});
 
-  // General apps need not send their business records to the relay.
-  const [, keyOnly] = await send("new",{method:"POST",token:a,body:invite});
-  const route = action => keyOnly.id + "/" + action;
-  assert.equal((await send(route("apply"),{method:"POST",token:b,body:{publicKey}}))[0],201);
-  assert.equal((await send(route("approve"),{method:"POST",token:a,body:{approval:blob,nextRecord:blob}}))[0],400);
-  assert.equal((await send(route("approve"),{method:"POST",token:a,body:{approval:blob}}))[0],200);
-  assert.deepEqual(await send(route("collect"),{token:b}),[200,{approval:blob,record:null}]);
-  assert.equal((await send(route("receipt"),{method:"POST",token:b}))[0],200);
-  assert.equal((await send(route("record"),{token:b}))[0],404);
+  // Issue real SDK ciphertext through the Access-authorized API. App records stay outside D1.
+  const oldVault = await createVaultVersion();
+  const offline = newRecoveryKey();
+  const backup = JSON.parse(JSON.stringify(await createRecoveryBackup(oldVault, offline)));
+  const message = "架空の申込者";
+  const id = "app:claim:private-name";
+  const oldRecord = await encryptVaultRecord(oldVault, id, message);
+  async function issue(target, session, vault) {
+    const [created, keyOnly] = await send("new",{method:"POST",token:a,body:{...invite,recipientSubject:target}});
+    assert.equal(created,201);
+    const route = action => keyOnly.id + "/" + action;
+    const transit = await newVault();
+    assert.equal((await send(route("apply"),{method:"POST",token:session,body:{publicKey:transit.publicKey}}))[0],201);
+    const [, pending] = await send(route("status"),{token:a});
+    const approval = await seal(pending.request.publicKey,"grant:"+keyOnly.id,JSON.stringify(vault.privateKey));
+    assert.equal((await send(route("approve"),{method:"POST",token:a,body:{approval,nextRecord:blob}}))[0],400);
+    assert.equal((await send(route("approve"),{method:"POST",token:a,body:{approval}}))[0],200);
+    assert.equal((await send(route("collect"),{token:target === receiver ? c : b}))[0],403);
+    const [, collected] = await send(route("collect"),{token:session});
+    assert.deepEqual(collected,{approval,record:null});
+    const privateKey = JSON.parse(await read(transit.privateKey,"grant:"+keyOnly.id,collected.approval));
+    // The software-authenticator PRF value stands in for a real local passkey PRF, not for Access.
+    const prf = newRecoveryKey();
+    const protectedKey = await grant(privateKey,prf,"standalone-test");
+    assert.equal((await send(route("receipt"),{method:"POST",token:session}))[0],200);
+    assert.equal((await send(route("record"),{token:session}))[0],404);
+    return { route, opened:{ keyId:vault.keyId, publicKey:vault.publicKey,
+      privateKey:await unlock(protectedKey,prf,"standalone-test") } };
+  }
+  const oldB = await issue(receiver,b,oldVault);
+  assert.equal(await decryptVaultRecord(oldB.opened,id,oldRecord),message);
+  assert.equal((await send(oldB.route("revoke"),{method:"POST",token:a}))[0],200);
+  assert.equal((await send(oldB.route("collect"),{token:b}))[0],403);
+  const restored = await restoreRecoveryBackup(backup,offline);
+  const oldC = await issue(unrelated,c,restored);
+  assert.equal(await decryptVaultRecord(oldC.opened,id,oldRecord),message);
+  const { next } = await prepareVaultRotation(restored);
+  const newRecord = await encryptVaultRecord(next,id,"更新後");
+  const nextC = await issue(unrelated,c,next);
+  assert.equal(await decryptVaultRecord(nextC.opened,id,newRecord),"更新後");
+  await assert.rejects(decryptVaultRecord(oldB.opened,id,newRecord));
+  assert.equal(await decryptVaultRecord(oldB.opened,id,oldRecord),message);
 
   const [, challengeB] = await send("server/read-options",{method:"POST",token:b});
   const lookup = {challengeId:challengeB.challengeId,assertion:assertionFor(challengeB.options,1)};
