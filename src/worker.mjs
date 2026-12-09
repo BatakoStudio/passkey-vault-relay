@@ -61,7 +61,7 @@ export default {
 
 function expire(db) {
   return db.prepare(
-    "UPDATE handoff SET request=NULL, approval=NULL, state='expired' WHERE expires<=? AND state IN ('invited','requested','approved')"
+    "UPDATE handoff SET request=NULL, approval=NULL, state='expired' WHERE revoked_at IS NULL AND expires<=? AND state IN ('invited','requested','approved')"
   ).bind(time()).run();
 }
 
@@ -88,18 +88,18 @@ async function handle(db, request, url, method, env) {
       .bind(id, await digest(owner), time() + 1800, mode).run();
     return json({ id, owner, mode }, 201);
   }
-  const match = /^\/api\/relay\/([a-f0-9]{64})\/(apply|status|approve|collect|receipt|record|history|mode|registration-options)$/.exec(url.pathname);
+  const match = /^\/api\/relay\/([a-f0-9]{64})\/(apply|status|approve|collect|receipt|record|history|mode|registration-options|revoke)$/.exec(url.pathname);
   if (!match) return err("not found", 404);
   const [, id, action] = match;
   if ((action === "mode" && method === "GET") || (action === "registration-options" && method === "POST")) {
-    const invite = await dbrow(db, "SELECT mode FROM handoff WHERE id=? AND state='invited'", id);
+    const invite = await dbrow(db, "SELECT mode FROM handoff WHERE id=? AND state='invited' AND revoked_at IS NULL", id);
     if (!invite) return err("invite not available", 409);
     if (action === "mode") return json(invite);
     return invite.mode === "server" ? json(await makeRegistration(db, rpFor(url, env), id))
       : err("registration not available", 409);
   }
   if (action === "apply" && method === "POST") {
-    const invite = await dbrow(db, "SELECT mode FROM handoff WHERE id=? AND state='invited'", id);
+    const invite = await dbrow(db, "SELECT mode FROM handoff WHERE id=? AND state='invited' AND revoked_at IS NULL", id);
     if (!invite) return err("invite not available", 409);
     let req;
     try { req = await body(request); } catch { return err("invalid request", 400); }
@@ -116,7 +116,7 @@ async function handle(db, request, url, method, env) {
       // Atomically claim the invite and record the verified credential. A stale claim inserts nothing.
       const hash = await digest(recipient);
       const result = await db.batch([
-        db.prepare("UPDATE handoff SET recipient_hash=?,request=?,state='requested' WHERE id=? AND state='invited'")
+        db.prepare("UPDATE handoff SET recipient_hash=?,request=?,state='requested' WHERE id=? AND state='invited' AND revoked_at IS NULL")
           .bind(hash, JSON.stringify({ publicKey: req.publicKey }), id),
         db.prepare("INSERT INTO server_key (handoff_id,credential_id,credential_public_key,counter,prf_salt,transit_box) SELECT id,?,?,?,?,? FROM handoff WHERE id=? AND state='requested' AND recipient_hash=?")
           .bind(credential.id, credential.publicKey, credential.counter, credential.salt, credential.transit, id, hash),
@@ -124,7 +124,7 @@ async function handle(db, request, url, method, env) {
       return result[1].meta.changes === 1 ? json({ recipient }, 201) : err("invite not available", 409);
     }
     const changed = await dbrow(db,
-      "UPDATE handoff SET recipient_hash=?,request=?,state='requested' WHERE id=? AND state='invited' RETURNING id",
+      "UPDATE handoff SET recipient_hash=?,request=?,state='requested' WHERE id=? AND state='invited' AND revoked_at IS NULL RETURNING id",
       await digest(recipient), JSON.stringify({ publicKey: req.publicKey }), id);
     return changed ? json({ recipient }, 201) : err("invite not available", 409);
   }
@@ -135,14 +135,31 @@ async function handle(db, request, url, method, env) {
   const owner = row?.owner_hash === hash, recipient = row?.recipient_hash === hash;
   if (!row || (!owner && !recipient)) return err("not authorized", 403);
   if (method === "GET" && action === "status" && owner) {
-    return json({ state: row.state, request: row.request ? JSON.parse(row.request) : null });
+    return json({ state: row.revoked_at === null ? row.state : "revoked", request: row.request ? JSON.parse(row.request) : null });
   }
+  if (method === "POST" && action === "revoke" && owner) {
+    const result = await dbrow(db,
+      "UPDATE handoff SET approval=NULL,request=NULL,revoked_at=? WHERE id=? AND revoked_at IS NULL RETURNING revoked_at",
+      time(), id);
+    return json({ state: "revoked", revokedAt: result?.revoked_at ?? row.revoked_at });
+  }
+  if (method === "GET" && action === "history" && owner) {
+    const { results } = await db.prepare(
+      "SELECT actor, recipient, action, occurred_at, sequence FROM handoff_history WHERE handoff_id=? ORDER BY sequence"
+    ).bind(id).all();
+    const events = results.map(({ actor, recipient, action, occurred_at }) => ({ actor, recipient, action, occurred_at }));
+    if (row.revoked_at !== null) {
+      events.push({ actor: "A", recipient: "B", action: "revoked", occurred_at: row.revoked_at });
+    }
+    return json(events);
+  }
+  if (row.revoked_at !== null) return err("authorization revoked", 403);
   if (method === "POST" && action === "approve" && owner) {
     let data;
     try { data = await body(request); } catch { return err("invalid request", 400); }
     if (!sealed(data?.approval, 12000) || !sealed(data?.record, 4096)) return err("invalid envelope", 400);
     const result = await dbrow(db,
-      "UPDATE handoff SET approval=?,record=?,state='approved' WHERE id=? AND state='requested' RETURNING state",
+      "UPDATE handoff SET approval=?,record=?,state='approved' WHERE id=? AND state='requested' AND revoked_at IS NULL RETURNING state",
       JSON.stringify(envelope(data.approval)), JSON.stringify(envelope(data.record)), id);
     return result ? json(result) : err("request not pending", 409);
   }
@@ -152,17 +169,11 @@ async function handle(db, request, url, method, env) {
   }
   if (method === "POST" && action === "receipt" && recipient) {
     const result = await dbrow(db,
-      "UPDATE handoff SET approval=NULL,request=NULL,state='received' WHERE id=? AND state='approved' RETURNING state", id);
+      "UPDATE handoff SET approval=NULL,request=NULL,state='received' WHERE id=? AND state='approved' AND revoked_at IS NULL RETURNING state", id);
     return result ? json(result) : row.state === "received" ? json({ state: "received" }) : err("approval not available", 409);
   }
   if (method === "GET" && action === "record" && recipient) {
     return row.state === "received" && row.record ? json({ record: JSON.parse(row.record) }) : err("not authorized", 403);
-  }
-  if (method === "GET" && action === "history" && owner) {
-    const { results } = await db.prepare(
-      "SELECT actor, recipient, action, occurred_at FROM handoff_history WHERE handoff_id=? ORDER BY sequence"
-    ).bind(id).all();
-    return json(results);
   }
   return err("not authorized", 403);
 }

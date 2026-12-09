@@ -22,5 +22,13 @@ D1は配布先のアカウントで用意し、マイグレーションではバ
 - [Deploy to Cloudflare buttons](https://developers.cloudflare.com/workers/platform/deploy-buttons/)
 - [D1 migrations](https://developers.cloudflare.com/d1/reference/migrations/)
 
-公開前に、管理者本人と保管庫の権限の検証、権限の失効、鍵の更新、復旧、レート制限、
+公開前に、実際の管理者認証と保管庫の権限を結びつける仕組み、鍵の更新、復旧、レート制限、
 履歴の管理、RP IDと許可オリジンの設定が必要です。実データに使わないでください。
+
+
+## 試験用の受領権限を取り消す
+
+仮の管理者Aだけが `POST /api/relay/{招待ID}/revoke` を呼べます。
+取り消し後はBの取得・受領を拒否し、サーバー保管方式の暗号化済みの鍵と中継用のコピーを削除します。
+承認・受領・取り消しの履歴は保持します。すでに端末に渡した復号鍵や暗号文を遠隔削除したり、
+古い鍵でコピーを読めなくしたりはできません。鍵の更新や既存データの再暗号化は別作業です。

@@ -75,14 +75,14 @@ export async function readAfterAuthentication(db, rp, value) {
   const saved = await take(db, "read", null, value?.challengeId);
   const id = value?.assertion?.id;
   if (!saved || typeof id !== "string" || !/^[A-Za-z0-9_-]{1,1400}$/.test(id)) return null;
-  const row = await one(db, "SELECT s.*, h.record FROM server_key s JOIN handoff h ON h.id=s.handoff_id WHERE s.credential_id=? AND h.state='received' AND s.approved_box IS NOT NULL", id);
+  const row = await one(db, "SELECT s.*, h.record FROM server_key s JOIN handoff h ON h.id=s.handoff_id WHERE s.credential_id=? AND h.state='received' AND h.revoked_at IS NULL AND s.approved_box IS NOT NULL", id);
   if (!row) return null;
   const checked = await verifyAuthenticationResponse({
     response: value.assertion, ...rp, expectedChallenge: saved.challenge, requireUserVerification: true,
     credential: { id, publicKey: new Uint8Array(JSON.parse(row.credential_public_key)), counter: row.counter },
   }).catch(() => null);
   if (!checked?.verified) return null;
-  const updated = await one(db, "UPDATE server_key SET counter=? WHERE credential_id=? AND counter=? RETURNING handoff_id",
+  const updated = await one(db, "UPDATE server_key SET counter=? WHERE credential_id=? AND counter=? AND EXISTS(SELECT 1 FROM handoff h WHERE h.id=server_key.handoff_id AND h.revoked_at IS NULL AND h.state='received') RETURNING handoff_id",
     checked.authenticationInfo.newCounter, id, row.counter);
   if (!updated) return null;
   return {
