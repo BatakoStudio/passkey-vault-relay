@@ -20,7 +20,7 @@ test("only an active, proven device can get a one-use partial for a registered c
   const signers = await Promise.all([1, 2].map(() =>
     crypto.subtle.generateKey({ name: "ECDSA", namedCurve: "P-256" }, false, ["sign", "verify"])));
   for (let i = 0; i < signers.length; i++) {
-    sql.prepare("INSERT INTO threshold_device VALUES (?, ?, ?, ?, NULL)").run(
+    sql.prepare("INSERT INTO threshold_device(vault_id,device_id,subject,proof_key) VALUES (?, ?, ?, ?)").run(
       "vault", "device-" + i, "same-account", bytesToHex(new Uint8Array(
         await crypto.subtle.exportKey("raw", signers[i].publicKey))));
   }

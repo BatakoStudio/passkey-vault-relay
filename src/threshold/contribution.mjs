@@ -87,11 +87,15 @@ export async function pruneThresholdNonces(db, now) {
 export async function approveThresholdDevice(db, request, vaultId) {
   if (!id(vaultId) || request?.vaultId !== vaultId || !id(request.deviceId) ||
       !isSubject(request.subject)) return false;
-  try { publicPoint(request.proofKey); } catch { return false; }
+  const deliveryKey = request.deliveryKey ?? null;
+  try {
+    publicPoint(request.proofKey);
+    if (deliveryKey !== null) publicPoint(deliveryKey);
+  } catch { return false; }
   return Boolean(await db.prepare(`
-    INSERT INTO threshold_device(vault_id,device_id,subject,proof_key) VALUES (?,?,?,?)
-    ON CONFLICT(vault_id,device_id) DO NOTHING RETURNING device_id
-  `).bind(vaultId, request.deviceId, request.subject, request.proofKey).first());
+    INSERT INTO threshold_device(vault_id,device_id,subject,proof_key,delivery_key) VALUES (?,?,?,?,?)
+    ON CONFLICT DO NOTHING RETURNING device_id
+  `).bind(vaultId, request.deviceId, request.subject, request.proofKey, deliveryKey).first());
 }
 
 export async function revokeThresholdDevice(db, request, vaultId, now) {
@@ -123,7 +127,7 @@ export async function activeThresholdEpoch(db, vaultId) {
 // Offline provisioning only. A caller must stage the matching Relay secret
 // and all retained devices before this irreversible compare-and-swap.
 // D1 stores public metadata, not the adjustment or secret shares.
-export async function advanceThresholdEpoch(db, { vaultId, currentEpoch, devicePublic, relayPublic }, expectedVaultPublicKey) {
+export async function advanceThresholdEpoch(db, { vaultId, currentEpoch, devicePublic, relayPublic }, expectedVaultPublicKey, { requireDeliveries = false } = {}) {
   if (!id(vaultId) || !Number.isSafeInteger(currentEpoch) || currentEpoch < 1 ||
       !Number.isSafeInteger(currentEpoch + 1)) return false;
   try {
@@ -132,11 +136,21 @@ export async function advanceThresholdEpoch(db, { vaultId, currentEpoch, deviceP
   } catch { return false; }
   return Boolean(await db.prepare(`
     INSERT INTO threshold_vault_epoch(vault_id, epoch, relay_public)
-    SELECT ?, ?, ? WHERE ?=1 OR EXISTS (
+    SELECT ?, ?, ? WHERE (?=1 OR EXISTS (
       SELECT 1 FROM threshold_vault_epoch WHERE vault_id=? AND epoch=?
-    )
+    )) AND (?=0 OR (
+      EXISTS (SELECT 1 FROM threshold_device WHERE vault_id=? AND revoked_at IS NULL)
+      AND NOT EXISTS (
+        SELECT 1 FROM threshold_device d WHERE d.vault_id=? AND d.revoked_at IS NULL
+          AND NOT EXISTS (
+            SELECT 1 FROM threshold_delivery p WHERE p.vault_id=d.vault_id AND p.device_id=d.device_id
+              AND p.epoch=? AND p.recipient_key=d.delivery_key AND p.device_public=?
+          )
+      )
+    ))
     ON CONFLICT(vault_id) DO UPDATE SET epoch=excluded.epoch, relay_public=excluded.relay_public
     WHERE threshold_vault_epoch.epoch=? AND threshold_vault_epoch.relay_public<>excluded.relay_public
     RETURNING epoch
-  `).bind(vaultId, currentEpoch + 1, relayPublic, currentEpoch, vaultId, currentEpoch, currentEpoch).first());
+  `).bind(vaultId, currentEpoch + 1, relayPublic, currentEpoch, vaultId, currentEpoch,
+    requireDeliveries ? 1 : 0, vaultId, vaultId, currentEpoch + 1, devicePublic, currentEpoch).first());
 }

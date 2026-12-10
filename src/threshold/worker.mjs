@@ -1,4 +1,5 @@
 // Separate experimental entry point; not routed by the existing Relay Worker.
+import { getThresholdDelivery } from "./delivery.mjs";
 import { accessConfig, accessIdentity } from "../access.mjs";
 import { approveThresholdDevice, issueThresholdContribution, pruneThresholdNonces, revokeThresholdDevice } from "./contribution.mjs";
 
@@ -29,12 +30,13 @@ export function createThresholdWorker({ resolveKeys } = {}) {
   return {
     async fetch(request, env) {
       const url = new URL(request.url);
+      const delivery = url.pathname === "/api/threshold/delivery";
       const contribution = url.pathname === "/api/threshold/contribute";
       const session = url.pathname === "/api/threshold/session";
       const approve = url.pathname === "/api/threshold/devices/approve";
       const revoke = url.pathname === "/api/threshold/devices/revoke";
       if (env.ENABLE_THRESHOLD_EXPERIMENT !== "1" ||
-          request.method !== "POST" || !(contribution || session || approve || revoke)) {
+          request.method !== "POST" || !(contribution || session || approve || revoke || delivery)) {
         return answer(404, { error: "not found" });
       }
       try {
@@ -54,6 +56,10 @@ export function createThresholdWorker({ resolveKeys } = {}) {
           return answer(200, { subject: actor.subject, canApprove: actor.canApprove });
         }
         const now = Math.floor(Date.now() / 1000);
+        if (delivery) {
+          const packet = await getThresholdDelivery(env.THRESHOLD_DB, payload, actor.subject, env.THRESHOLD_VAULT_ID, now);
+          return packet ? answer(200, packet) : answer(403, { error: "not authorized" });
+        }
         if (approve || revoke) {
           const ok = approve
             ? await approveThresholdDevice(env.THRESHOLD_DB, payload, env.THRESHOLD_VAULT_ID)
