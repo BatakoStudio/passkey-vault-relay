@@ -41,7 +41,7 @@ Cloudflare Accessで、実際のホストの `/api/relay/*` を対象にアプ�
 3. 導入アプリの管理画面とRelay APIは**同じHTTPSオリジン**から見えるようにする。Workerルート等で APIだけをRelayに渡し、Appの画面はAppが返す。別ドメインからの直接ブラウザ呼び出しやCORSは現在サポートしない。
 4. 架空のデータで招待・受領・再取得・取り消しを確認。WorkerはブラウザのオリジンとWebAuthn RP IDを検証するため、ドメインを後から変えるなら既存のパスキーへの影響を先に確認する。
 
-SDKのインストールは `cd packages/passkey-vault && npm pack` で作ったtgzを、導入先で `npm install /path/to/batakostudio-passkey-vault-0.1.0.tgz` として行えます。
+SDKは[別リポジトリ](https://github.com/BatakoStudio/passkey-vault-sdk)で配布します。npm公開前はSDKのルートで `npm pack` し、導入先で `npm install /path/to/batakostudio-passkey-vault-sdk-0.1.0.tgz` を実行します。Relay本体のビルド・デプロイにSDKは不要です。
 
 ## アプリとRelayを別々のWorkerにする
 

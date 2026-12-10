@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { createRelayClient, grant, newRecoveryKey, newVault, read, seal, unlock } from "@batakostudio/passkey-vault";
+import { createRelayClient, grant, newRecoveryKey, newVault, read, seal, unlock } from "@batakostudio/passkey-vault-sdk";
 
 const base = new URL(process.env.RELAY_TEST_URL ?? "http://localhost:8798");
 assert.ok(base.protocol === "http:" && ["127.0.0.1", "localhost"].includes(base.hostname),

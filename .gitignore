@@ -6,3 +6,6 @@ node_modules/
 # Local account and npm pack artifacts
 wrangler.deploy.jsonc
 *.tgz
+
+# Independent SDK Git checkout (not a submodule)
+/packages/passkey-vault/

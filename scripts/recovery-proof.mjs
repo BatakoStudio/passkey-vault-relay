@@ -4,7 +4,7 @@ import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { createRelayClient, grant, newRecoveryKey, newVault, read, seal, unlock } from "@batakostudio/passkey-vault";
+import { createRelayClient, grant, newRecoveryKey, newVault, read, seal, unlock } from "@batakostudio/passkey-vault-sdk";
 
 const file = fileURLToPath(import.meta.url);
 const recordId = "synthetic:stored-before-the-loss";
