@@ -6,6 +6,7 @@ import { build } from "esbuild";
 import { exportJWK, generateKeyPair, SignJWT } from "jose";
 import { Miniflare, convertV4MiniflareOptions } from "miniflare";
 import { serveThresholdDeviceLab } from "./threshold-device-lab.mjs";
+import { stageThresholdDelivery } from "../src/threshold/delivery.mjs";
 import { registerThresholdRecord } from "../src/threshold/contribution.mjs";
 import { createThresholdDeviceProof, signThresholdDeliveryRequest, signThresholdRequest } from "../packages/passkey-vault-sdk/src/threshold-device.mjs";
 import { createThresholdDeliverySender, createThresholdReceiver, openThresholdDelivery, sealThresholdDelivery } from "../packages/passkey-vault-sdk/src/threshold-delivery.mjs";
@@ -89,16 +90,22 @@ test("isolated Workers release authenticated rotation packets only to retained d
       approve: async body => api(old, "devices/approve", { ...body, subject: "user" }, await jwt("admin")),
       revoke: async body => api(old, "devices/revoke", body, await jwt("admin")),
       request: async (route, body, generation) => api(generation === 2 ? updated : old, route, body, await jwt("user")),
-      rotation: { sender: sender.publicKey, async activate({ vaultId, deviceId, deliveryKey }) {
+      rotation: { sender: sender.publicKey, async bootstrap({ vaultId, deviceId, deliveryKey }) {
+        const key = "initial:" + deviceId;
+        if (!packets.has(key)) packets.set(key, await sealThresholdDelivery({ vaultId, deviceId,
+          epoch: 1, recipientPublic: deliveryKey }, oldDevice.secret, sender.keyPair));
+        return stageThresholdDelivery(db, packets.get(key), vaultId, { initial: true });
+      }, async activate({ vaultId, deviceId, deliveryKey }) {
         if (!packets.has(deviceId)) packets.set(deviceId, await sealThresholdDelivery({
           vaultId, deviceId, epoch: 2, recipientPublic: deliveryKey,
         }, newDevice.secret, sender.keyPair));
         return await stage(packets.get(deviceId)) && await activate(plan);
       } },
       options: { port: Number(process.env.THRESHOLD_LAB_PORT ?? 18793), url: process.env.THRESHOLD_LAB_ORIGIN || undefined,
-        onePasskey: process.env.THRESHOLD_ONE_PASSKEY_LAB === "1" },
+        onePasskey: process.env.THRESHOLD_ONE_PASSKEY_LAB === "1", approval: process.env.THRESHOLD_APPROVAL_LAB === "1" },
     });
     console.log("ROTATION_LAB_LINK=" + lab.link);
+    if (lab.adminLink) console.log("ROTATION_ADMIN_LINK=" + lab.adminLink);
     await lab.wait();
     return;
   }

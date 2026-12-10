@@ -23,7 +23,7 @@ const poll = async (predicate, message) => {
 function stopped(child) {
   return new Promise(resolve => { child.once("exit", resolve); child.once("error", resolve); });
 }
-async function openChrome(t, url) {
+async function openChrome(t, url, ready = "未登録") {
   const profile = await mkdtemp(join(tmpdir(), "pv-rotation-"));
   const child = spawn(chrome, ["--headless", "--no-first-run", "--no-default-browser-check", "--disable-background-networking",
     "--remote-debugging-port=0", "--remote-debugging-address=127.0.0.1", "--user-data-dir=" + profile, "about:blank"],
@@ -72,15 +72,28 @@ async function openChrome(t, url) {
     hasUserVerification: true, hasPrf: true, isUserVerified: true, automaticPresenceSimulation: true,
   } });
   await cdp("Page.navigate", { url });
-  await wait("未登録");
+  await wait(ready);
   const click = async button => assert.equal(await js(`(() => {
     const button = document.getElementById(${JSON.stringify(button)});
     if (!button || button.disabled || button.hidden) return false;
+    document.querySelector("output").textContent = "";
     button.click();
     return true;
   })()`), true, button + " was not enabled");
   return {
     click,
+    js,
+    wait,
+    async clickInList(code, action) {
+      assert.equal(await js(`(() => {
+        const row = [...document.querySelectorAll("#devices li")].find(r => r.textContent.startsWith(${JSON.stringify(code)}));
+        const button = row?.querySelector('[data-action="${action}"]');
+        if (!button) return false;
+        document.querySelector("output").textContent = "";
+        button.click();
+        return true;
+      })()`), true, code + " " + action);
+    },
     async press(button, message) { await click(button); await wait(message); },
     async count() {
       const { credentials } = await cdp("WebAuthn.getCredentials", { authenticatorId });
@@ -99,7 +112,7 @@ async function openChrome(t, url) {
   };
 }
 
-async function useLab(t, onePasskey) {
+async function useLab(t, onePasskey, approval = false) {
     const probe = createServer().listen(0, "127.0.0.1");
     await once(probe, "listening");
     const port = probe.address().port;
@@ -108,14 +121,19 @@ async function useLab(t, onePasskey) {
     delete env.NODE_TEST_CONTEXT;
     const child = spawn(process.execPath, ["scripts/threshold-delivery.test.mjs"], {
       cwd: root, env: { ...env, THRESHOLD_ROTATION_LAB: "1", THRESHOLD_LAB_ORIGIN: "",
-        THRESHOLD_LAB_PORT: String(port), THRESHOLD_ONE_PASSKEY_LAB: onePasskey ? "1" : "0" }, stdio: ["ignore", "pipe", "ignore"],
+        THRESHOLD_LAB_PORT: String(port), THRESHOLD_ONE_PASSKEY_LAB: onePasskey ? "1" : "0", THRESHOLD_APPROVAL_LAB: approval ? "1" : "0" }, stdio: ["ignore", "pipe", "ignore"],
     });
     const done = stopped(child), lines = createInterface({ input: child.stdout });
     t.after(async () => { lines.close(); child.kill(); await done; });
-    let url;
-    lines.on("line", line => { if (line.startsWith("ROTATION_LAB_LINK=")) url = line.slice(18); });
-    await poll(() => url, "Rotation lab did not start");
-    return Promise.all([openChrome(t, url), openChrome(t, url)]);
+    let url, admin;
+    lines.on("line", line => {
+      if (line.startsWith("ROTATION_LAB_LINK=")) url = line.slice(18);
+      if (line.startsWith("ROTATION_ADMIN_LINK=")) admin = line.slice(20);
+    });
+    await poll(() => url && (!approval || admin), "Rotation lab did not start");
+    if (!approval) return Promise.all([openChrome(t, url), openChrome(t, url)]);
+    return Promise.all([openChrome(t, url, "この端末を登録"), openChrome(t, url, "この端末を登録"),
+      openChrome(t, admin, "申請を更新")]);
 }
 
 test("two Chrome sessions use the visible rotation page and recover after interruption",
@@ -177,4 +195,35 @@ test("opening a log after rotation saves the new share with exactly one PRF asse
     await b.reload("端末登録済み");
     await b.press("openRecord", "復号成功: 架空ログ");
     assert.equal(await b.count(), countB + 2, "persisted new share opens with one assertion");
+  });
+
+test("first enrollment stays locked until approval and updated browsing needs one assertion",
+  { skip: !chrome, timeout: 60000 }, async t => {
+    const [a, b, admin] = await useLab(t, true, true);
+    const codes = [];
+    for (const browser of [a, b]) {
+      await browser.press("register", "パスキーを作成");
+      await browser.press("register", "承認待ち");
+      codes.push(await browser.js("document.querySelector('output').textContent.match(/[0-9a-f]{6}/)[0]"));
+      assert.equal(await browser.js("document.getElementById('openRecord').disabled"), true);
+
+    }
+    await admin.press("refresh", "申請を更新");
+    for (const [i, code] of codes.entries()) {
+      await admin.clickInList(code, "approve");
+      const device = [a, b][i];
+      await admin.wait("承認しました");
+      await device.press("reviewStatus", "承認済み");
+      const before = await device.count();
+      await device.press("openRecord", "復号成功: 架空ログ");
+      assert.equal(await device.count(), before + 1);
+    }
+    await admin.clickInList(codes[0], "revoke");
+    await admin.wait("失効しました");
+    await admin.press("rotate", "鍵を更新しました");
+    await a.reload("この端末は失効済み");
+    await b.reload("承認済み");
+    const before = await b.count();
+    await b.press("openRecord", "復号成功: 架空ログ");
+    assert.equal(await b.count(), before + 1);
   });

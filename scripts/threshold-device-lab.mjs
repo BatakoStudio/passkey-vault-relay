@@ -5,7 +5,7 @@ import { once } from "node:events";
 import { setTimeout as delay } from "node:timers/promises";
 import { build } from "esbuild";
 
-const html = (rotation, onePasskey) => `<!doctype html><html lang="ja"><meta charset="utf-8">
+const html = (rotation, onePasskey, approval) => `<!doctype html><html lang="ja"><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Passkey Vault 実機検証</title><style>
 body{font:17px system-ui;max-width:36rem;margin:2rem auto;padding:0 1rem}
@@ -13,15 +13,16 @@ button{font:inherit;padding:.65rem;margin:.25rem;display:block}
 output{display:block;margin:1rem 0;background:#f2f2f2;color:#171717;padding:1rem;overflow-wrap:anywhere}
 </style><h1>Passkey Vault 実機検証</h1>
 <p>架空データのみ。通常タブで開いてください。各ボタンで必要なときだけパスキーを求めます。</p>
-<button disabled id="register">1 パスキーを登録</button><button disabled id="protect">2 持ち分を保護</button>
+<button disabled id="register">${approval ? "この端末を登録" : "1 パスキーを登録"}</button><button disabled id="protect"${approval ? " hidden" : ""}>2 持ち分を保護</button>
+${approval ? '<button id="reviewStatus" disabled>承認を確認</button>' : ""}
 <button disabled id="unlock"${onePasskey ? " hidden" : ""}>3 パスキーで解除</button>
 <button disabled id="read1"${onePasskey ? " hidden" : ""}>4 1件目を復号</button>
 <button disabled id="read2"${onePasskey ? " hidden" : ""}>5 2件目を復号</button>
 ${onePasskey ? `<button disabled id="openRecord">ログを開く</button>
-<button disabled id="readNext">次のログ</button><h2>管理者の操作（検証用）</h2>` : ""}
-<button disabled id="revoke">${onePasskey ? "この端末を失効" : "6 この検証端末を失効"}</button>
-${rotation ? `<button disabled id="receiver">更新を受け取る端末登録</button>
-<button disabled id="rotate">検証用の鍵を更新</button>
+<button disabled id="readNext">次のログ</button>${approval ? "" : "<h2>管理者の操作（検証用）</h2>"}` : ""}
+<button disabled id="revoke"${approval ? " hidden" : ""}>${onePasskey ? "この端末を失効" : "6 この検証端末を失効"}</button>
+${rotation ? `<button disabled id="receiver"${approval ? " hidden" : ""}>更新を受け取る端末登録</button>
+<button disabled id="rotate"${approval ? " hidden" : ""}>検証用の鍵を更新</button>
 <button disabled id="check"${onePasskey ? " hidden" : ""}>更新を確認</button>
 <button disabled id="unwrap"${onePasskey ? " hidden" : ""}>新しい持ち分をパスキーで開く</button>
 <button disabled id="save"${onePasskey ? " hidden" : ""}>新しい持ち分を保存</button>` : ""}
@@ -29,6 +30,10 @@ ${rotation ? `<button disabled id="receiver">更新を受け取る端末登録</
 
 export async function serveThresholdDeviceLab({ root, share, publicKey, rows, request, approve, revoke, rotation, options = {} }) {
   const onePasskey = Boolean(rotation && options.onePasskey);
+  const approval = Boolean(onePasskey && options.approval);
+  const adminToken = randomBytes(32);
+  const pending = new Map(), ready = new Set();
+  const adminHtml = '<!doctype html><html lang="ja"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>端末管理（検証用）</title><h1>端末管理（検証用）</h1><button id="refresh">申請を更新</button><button id="rotate">残した端末向けに鍵を更新</button><ul id="devices"></ul><output aria-live="polite"></output><script defer src="/admin.js"></script>';
   const port = options.port ?? 18792;
   const local = options.url ?? "http://localhost:" + port;
   const origin = new URL(local);
@@ -43,6 +48,8 @@ export async function serveThresholdDeviceLab({ root, share, publicKey, rows, re
   let generation = 1, mutating = false;
   const bundle = await build({ absWorkingDir: root, entryPoints: ["scripts/fixtures/threshold-device-page.mjs"],
     write: false, bundle: true, platform: "browser", format: "iife" });
+  const adminJs = approval ? await build({ absWorkingDir: root, entryPoints: ["scripts/fixtures/threshold-admin-page.mjs"],
+    write: false, bundle: true, platform: "browser", format: "iife" }) : null;
   const server = createServer(async (req, res) => {
     res.setHeader("cache-control", "no-store");
     res.setHeader("x-content-type-options", "nosniff");
@@ -52,15 +59,22 @@ export async function serveThresholdDeviceLab({ root, share, publicKey, rows, re
     const json = (code, value) => res.writeHead(code, { "content-type": "application/json" }).end(JSON.stringify(value));
     try {
       if (req.method === "GET" && req.url === "/") {
-        return res.writeHead(200, { "content-type": "text/html; charset=utf-8" }).end(html(rotation, onePasskey));
+        return res.writeHead(200, { "content-type": "text/html; charset=utf-8" }).end(html(rotation, onePasskey, approval));
       }
       if (req.method === "GET" && req.url === "/fixture.js") {
         return res.writeHead(200, { "content-type": "text/javascript" }).end(bundle.outputFiles[0].text);
       }
+      if (approval && req.method === "GET" && req.url === "/admin") {
+        return res.writeHead(200, { "content-type": "text/html; charset=utf-8" }).end(adminHtml);
+      }
+      if (approval && req.method === "GET" && req.url === "/admin.js") {
+        return res.writeHead(200, { "content-type": "text/javascript" }).end(adminJs.outputFiles[0].text);
+      }
       if (req.method !== "POST") return json(404, {});
+      const management = approval && req.url.startsWith("/admin/");
       const supplied = req.headers["x-fixture-token"];
       if (req.headers.origin !== local || typeof supplied !== "string" || !/^[a-f0-9]{64}$/.test(supplied) ||
-          !timingSafeEqual(token, Buffer.from(supplied, "hex"))) return json(403, {});
+          !timingSafeEqual(management ? adminToken : token, Buffer.from(supplied, "hex"))) return json(403, {});
       if (req.headers["content-type"] !== "application/json") return json(415, {});
       let size = 0;
       const chunks = [];
@@ -71,9 +85,61 @@ export async function serveThresholdDeviceLab({ root, share, publicKey, rows, re
       }
       let payload;
       try { payload = JSON.parse(Buffer.concat(chunks)); } catch { return json(400, {}); }
-      if (req.url === "/lab/fixture") return json(200, { run, share: generation === 1 ? share : null,
-        publicKey, rows, sender: rotation?.sender, onePasskey });
+      if (req.url === "/lab/fixture") return json(200, { run, share: !approval && generation === 1 ? share : null,
+        publicKey, rows, sender: rotation?.sender, onePasskey, approval });
+      if (approval && req.url === "/lab/apply") {
+        const { vaultId, deviceId, proofKey, deliveryKey } = payload ?? {};
+        if (vaultId !== "vault" || typeof deviceId !== "string" || !/^lab-[a-f0-9]{32}$/.test(deviceId) ||
+            typeof proofKey !== "string" || typeof deliveryKey !== "string" ||
+            !/^04[a-f0-9]{128}$/.test(proofKey) || !/^04[a-f0-9]{128}$/.test(deliveryKey)) return json(400, {});
+        const existing = pending.get(deviceId);
+        if (existing) return existing.proofKey === proofKey && existing.deliveryKey === deliveryKey ?
+          json(200, { approved: ready.has(deviceId), revoked: revoked.has(deviceId) }) : json(403, {});
+        if (generation !== 1 || pending.size >= 2) return json(409, { error: "この検証は2台だけ登録できます" });
+        pending.set(deviceId, { vaultId, deviceId, proofKey, deliveryKey });
+        return json(200, { approved: false });
+      }
+      if (management && req.url === "/admin/list") return json(200, {
+        generation, devices: [...pending.keys()].map(deviceId => ({
+          deviceId, code: deviceId.slice(-6), approved: ready.has(deviceId), revoked: revoked.has(deviceId),
+        })),
+      });
+      if (management && ["/admin/approve", "/admin/revoke", "/admin/rotate"].includes(req.url)) {
+        if (mutating) return json(409, { error: "操作を実行中です" });
+        mutating = true;
+        try {
+          const id = payload?.deviceId;
+          if (req.url === "/admin/approve") {
+            const row = pending.get(id);
+            if (!row || generation !== 1 || revoked.has(id)) return json(409, {});
+            if (!allowed.has(id)) {
+              const reply = await approve(row);
+              if (reply.status !== 200) return json(reply.status, await reply.json());
+              allowed.set(id, row);
+            }
+            const ok = await rotation.bootstrap(row);
+            if (!ok) return json(409, { error: "初回の配布準備が未完了。承認を再試行してください" });
+            ready.add(id);
+            return json(200, { ok: true });
+          }
+          if (req.url === "/admin/revoke") {
+            if (ready.size !== 2 || revoked.size !== 0 || !ready.has(id)) {
+              return json(409, { error: "2台承認したあとに、片方を失効してください" });
+            }
+            const reply = await revoke({ vaultId: "vault", deviceId: id });
+            if (reply.status === 200) revoked.add(id);
+            return json(reply.status, await reply.json());
+          }
+          if (generation === 2) return json(200, { generation });
+          if (ready.size !== 2 || revoked.size !== 1) return json(409, { error: "先に1台だけ失効してください" });
+          const survivor = [...allowed.values()].find(row => !revoked.has(row.deviceId));
+          if (!await rotation.activate(survivor)) return json(409, { error: "更新を有効にできませんでした" });
+          generation = 2;
+          return json(200, { generation });
+        } finally { mutating = false; }
+      }
       if (["/lab/approve", "/lab/revoke", "/lab/rotate"].includes(req.url)) {
+        if (approval) return json(404, {});
         const { deviceId, proofKey, vaultId, deliveryKey } = payload ?? {};
         if (vaultId !== "vault" || !/^lab-[a-f0-9]{32}$/.test(deviceId ?? "")) return json(400, {});
         if (mutating) return json(409, { error: "検証用の操作を実行中です" });
@@ -122,7 +188,7 @@ export async function serveThresholdDeviceLab({ root, share, publicKey, rows, re
   server.listen(port, "127.0.0.1");
   await once(server, "listening");
   const close = () => new Promise(resolve => { server.close(resolve); server.closeAllConnections(); });
-  return { link: local + "/#" + key, async wait() {
+  return { link: local + "/#" + key, adminLink: approval ? local + "/admin#" + adminToken.toString("hex") : null, async wait() {
     try { await delay(2 * 60 * 60 * 1000); } finally { await close(); }
   }, close };
 }

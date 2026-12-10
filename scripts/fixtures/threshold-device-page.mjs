@@ -19,11 +19,23 @@ const post = async (path, body = {}) => {
 let fixture, device, credentialId, unlock, session, enableReceiver, update, install, openPrepared, busy = false;
 const actions = {
   register: async () => {
+    if (fixture.approval && credentialId) {
+      const enrollment = await store.registerReceiver({ ...device, credentialId });
+      sessionStorage.removeItem("pv-credential:" + fixture.run);
+      controls.register.disabled = true;
+      return review(enrollment);
+    }
     credentialId = await createThresholdPasskey({ deviceId: device.deviceId, label: "Passkey Vault 実機検証" });
+    if (fixture.approval) {
+      sessionStorage.setItem("pv-credential:" + fixture.run, JSON.stringify(Array.from(credentialId)));
+      controls.register.textContent = "登録を続ける";
+      return "パスキーを作成しました。「登録を続ける」を押してください。";
+    }
     controls.register.disabled = true;
     controls.protect.disabled = false;
     return "登録成功。次に「2 持ち分を保護」。";
   },
+  reviewStatus: async () => review(await store.getDevice(device)),
   protect: async () => {
     const enrollment = await store.enroll({ ...device, credentialId, share: fixture.share });
     await prepare(enrollment);
@@ -113,6 +125,18 @@ async function open(index) {
   try { return "復号成功: " + await session.open(fixture.publicKey, id, row); }
   catch (error) { if (error.status === 403) return "403: 復号要求を拒否。"; throw error; }
 }
+async function review(enrollment) {
+  const state = await post("/lab/apply", enrollment);
+  controls.reviewStatus.disabled = false;
+  const code = device.deviceId.slice(-6);
+  if (state.revoked) {
+    controls.openRecord.disabled = true;
+    return "この端末は失効済みです。";
+  }
+  if (!state.approved) return "承認待ち。管理者に端末コード「" + code + "」を伝えてください。";
+  await refreshOpen();
+  return "端末コード「" + code + "」は承認済み。「ログを開く」を押してください。";
+}
 async function refreshOpen() {
   controls.openRecord.disabled = true;
   openPrepared = null;
@@ -158,6 +182,20 @@ async function start() {
   }
   device = { vaultId: "vault", deviceId };
   const enrollment = await store.getDevice(device);
+  if (fixture.approval) {
+    if (enrollment) {
+      output.textContent = await review(enrollment);
+    } else {
+      const saved = sessionStorage.getItem("pv-credential:" + fixture.run);
+      if (saved) {
+        credentialId = Uint8Array.from(JSON.parse(saved));
+        controls.register.textContent = "登録を続ける";
+      }
+      controls.register.disabled = false;
+      output.textContent = saved ? "「登録を続ける」を押してください。" : "「この端末を登録」を押してください。";
+    }
+    return;
+  }
   if (enrollment) {
     await prepare(enrollment);
     output.textContent = fixture.sender && !enrollment.deliveryKey
