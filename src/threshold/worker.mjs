@@ -1,0 +1,61 @@
+// Separate experimental entry point; not routed by the existing Relay Worker.
+import { accessConfig, accessIdentity } from "../access.mjs";
+import { issueThresholdContribution, pruneThresholdNonces } from "./contribution.mjs";
+
+const answer = (status, value) => Response.json(value, { status, headers: {
+  "cache-control": "no-store", "x-content-type-options": "nosniff",
+} });
+
+async function boundedBody(request) {
+  if (request.headers.get("content-type")?.split(";")[0] !== "application/json") throw Error();
+  const reader = request.body?.getReader();
+  if (!reader) throw Error();
+  const decoder = new TextDecoder("utf-8", { fatal: true });
+  let size = 0, body = "";
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) return JSON.parse(body + decoder.decode());
+      size += value.length;
+      if (size > 4096) { await reader.cancel(); throw Error(); }
+      body += decoder.decode(value, { stream: true });
+    }
+  } finally {
+    reader.releaseLock();
+  }
+}
+
+export function createThresholdWorker({ resolveKeys } = {}) {
+  return {
+    async fetch(request, env) {
+      const url = new URL(request.url);
+      if (env.ENABLE_THRESHOLD_EXPERIMENT !== "1" ||
+          request.method !== "POST" || url.pathname !== "/api/threshold/contribute") {
+        return answer(404, { error: "not found" });
+      }
+      try {
+        const config = accessConfig(env);
+        if (url.origin !== config.origin || request.headers.get("origin") !== config.origin) {
+          return answer(403, { error: "origin rejected" });
+        }
+        const actor = await accessIdentity(request, config, resolveKeys);
+        if (!actor) return answer(401, { error: "authentication required" });
+        let payload;
+        try { payload = await boundedBody(request); } catch { return answer(400, { error: "invalid request" }); }
+        const result = await issueThresholdContribution({
+          db: env.THRESHOLD_DB, subject: actor.subject, request: payload, now: Math.floor(Date.now() / 1000),
+          resolveShare: async vault => vault === env.THRESHOLD_VAULT_ID ? env.THRESHOLD_RELAY_SHARE : null,
+        });
+        return result ? answer(200, result) : answer(403, { error: "not authorized" });
+      } catch {
+        return answer(500, { error: "threshold relay failed" });
+      }
+    },
+    async scheduled(_controller, env) {
+      if (env.ENABLE_THRESHOLD_EXPERIMENT === "1") {
+        await pruneThresholdNonces(env.THRESHOLD_DB, Math.floor(Date.now() / 1000));
+      }
+    },
+  };
+}
+export default createThresholdWorker();
