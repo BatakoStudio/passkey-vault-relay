@@ -1,0 +1,135 @@
+import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
+import { fileURLToPath } from "node:url";
+import { test } from "node:test";
+import { build } from "esbuild";
+import { exportJWK, generateKeyPair, SignJWT } from "jose";
+import { Miniflare, convertV4MiniflareOptions } from "miniflare";
+import { registerThresholdRecord } from "../src/threshold/contribution.mjs";
+import { createThresholdDeviceProof, signThresholdDeliveryRequest, signThresholdRequest } from "../packages/passkey-vault-sdk/src/threshold-device.mjs";
+import { createThresholdDeliverySender, createThresholdReceiver, openThresholdDelivery, sealThresholdDelivery } from "../packages/passkey-vault-sdk/src/threshold-delivery.mjs";
+import { createThresholdAdjustment, refreshThresholdShare } from "../packages/passkey-vault-sdk/src/threshold-refresh.mjs";
+import { combineThresholdPublicShares, createThresholdShare, openThresholdRecord, sealThresholdRecord } from "../packages/passkey-vault-sdk/src/threshold.mjs";
+
+const root = fileURLToPath(new URL("..", import.meta.url));
+const origin = worker => "https://" + worker + ".app.example.invalid";
+const issuer = "https://fixture.cloudflareaccess.com";
+const audience = "0".repeat(64), vaultId = "vault";
+
+test("isolated Workers release authenticated rotation packets only to retained devices", async t => {
+  const signing = await generateKeyPair("RS256");
+  const jwk = { ...await exportJWK(signing.publicKey), alg: "RS256", kid: "fixture" };
+  const jwt = async sub => new SignJWT({ type: "app", email: "fixture@example.invalid" })
+    .setProtectedHeader({ alg: "RS256", kid: "fixture" }).setSubject(sub)
+    .setIssuer(issuer).setAudience(audience).setIssuedAt().setExpirationTime("5m").sign(signing.privateKey);
+  const [admin, user, stranger] = await Promise.all(["admin", "user", "stranger"].map(jwt));
+  const output = await build({
+    stdin: { resolveDir: root, contents: `
+      import { createThresholdWorker } from "./src/threshold/worker.mjs";
+      export { ThresholdRotation } from "./src/threshold/rotation-registry.mjs";
+      import { createLocalJWKSet } from "jose";
+      export default createThresholdWorker({ resolveKeys: createLocalJWKSet({keys:[${JSON.stringify(jwk)}]}) });
+    ` },
+    write: false, bundle: true, format: "esm", platform: "browser", external: ["cloudflare:workers"],
+  });
+  const oldDevice = createThresholdShare(), oldRelay = createThresholdShare(), delta = createThresholdAdjustment();
+  const newDevice = refreshThresholdShare(oldDevice.secret, delta, "device");
+  const newRelay = refreshThresholdShare(oldRelay.secret, delta, "relay");
+  const publicKey = combineThresholdPublicShares(oldDevice.publicShare, oldRelay.publicShare);
+  const configuration = {
+    ENABLE_THRESHOLD_EXPERIMENT: "1", THRESHOLD_VAULT_ID: vaultId, THRESHOLD_VAULT_PUBLIC_KEY: publicKey,
+    ACCESS_TEAM_ORIGIN: issuer, ACCESS_AUDIENCE: audience,  RELAY_APPROVER_SUBJECTS: "admin",
+  };
+  const fixture = (name, generation, secret) => ({
+    name, routes: [origin(name) + "/*"], modules: true, script: output.outputFiles[0].text, compatibilityDate: "2026-12-09",
+    d1Databases: { THRESHOLD_DB: "rotation-shared" }, bindings: {
+      ...configuration, RELAY_ACCESS_ORIGIN: origin(name), THRESHOLD_RELAY_EPOCH: String(generation), THRESHOLD_RELAY_SHARE: secret,
+    },
+  });
+  const mf = new Miniflare(convertV4MiniflareOptions({ workers: [
+    fixture("old-relay", 1, oldRelay.secret), fixture("new-relay", 2, newRelay.secret),
+    { name: "offline-provisioner", modules: true, compatibilityDate: "2026-12-09",
+      serviceBindings: { ROTATION: { name: "new-relay", entrypoint: "ThresholdRotation" } },
+      script: `export default {async fetch(req, env) {
+        const path = new URL(req.url).pathname;
+        const body = await req.json();
+        return Response.json(path === "/stage" ? await env.ROTATION.stage(body) : await env.ROTATION.activate(body));
+      }}`,
+    },
+  ] }));
+  t.after(() => mf.dispose());
+  const old = "old-relay", updated = "new-relay";
+  const provisioner = await mf.getWorker("offline-provisioner");
+  const db = await mf.getD1Database("THRESHOLD_DB", "old-relay");
+  const schema = await readFile(new URL("../src/threshold/schema.sql", import.meta.url), "utf8");
+  for (const part of schema.trim().split(/;\s*(?=CREATE)/)) await db.prepare(part).run();
+  const api = (worker, route, body, token = user) => mf.dispatchFetch(origin(worker) + "/api/threshold/" + route, {
+    method: "POST", headers: { origin: origin(worker), "content-type": "application/json",
+      "Cf-Access-Jwt-Assertion": token }, body: JSON.stringify(body),
+  });
+  const manage = (route, body) => api(old, "devices/" + route, body, admin);
+  const privateCall = async (route, body) => (await provisioner.fetch("https://fixture.invalid/" + route, {
+    method: "POST", body: JSON.stringify(body),
+  })).json();
+  const stage = body => privateCall("stage", body);
+  const activate = body => privateCall("activate", body);
+  const sender = await createThresholdDeliverySender();
+  const devices = [];
+  for (const index of [0, 1, 2]) {
+    const binding = { vaultId, deviceId: "device-" + index, credentialId: Uint8Array.of(index + 1) };
+    const credentials = { get: async () => ({ getClientExtensionResults: () =>
+      ({ prf: { results: { first: new Uint8Array(32).fill(index + 1).buffer } } }) }) };
+    const proof = await createThresholdDeviceProof(), receiver = await createThresholdReceiver(binding, credentials);
+    const approval = { vaultId, deviceId: binding.deviceId, subject: "user", proofKey: proof.proofKey,
+      deliveryKey: receiver.recipientPublic };
+    const approved = await manage("approve", approval);
+    assert.equal(approved.status, 200, await approved.text());
+    devices.push({ binding, credentials, proof, receiver, approval });
+  }
+  const packet = index => sealThresholdDelivery({
+    ...devices[index].binding, epoch: 2, recipientPublic: devices[index].receiver.recipientPublic,
+  }, newDevice.secret, sender.keyPair);
+  const sealed = await packet(1), secondSealed = await packet(2);
+  const fresh = (index, deviceId = devices[index].binding.deviceId) => signThresholdDeliveryRequest(
+    devices[index].proof.privateKey, { subject: "user", vaultId, deviceId, now: Math.floor(Date.now() / 1000) });
+  const plan = { vaultId, currentEpoch: 1, devicePublic: newDevice.publicShare, relayPublic: newRelay.publicShare };
+  const row = await sealThresholdRecord(publicKey, "row", "既存の架空ログ");
+  assert.equal(await registerThresholdRecord(db, { vaultId, recordId: "row", enc: row.enc }, vaultId), true);
+  assert.equal((await manage("revoke", devices[0].approval)).status, 200);
+  assert.equal(await stage(await packet(0)), false);
+  assert.equal(await stage({ ...sealed, deviceId: devices[2].binding.deviceId }), false);
+  assert.equal((await api(updated, "rotation/stage", sealed, admin)).status, 404);
+  assert.equal(await stage(sealed), true);
+  assert.equal(await stage(sealed), true, "identical staging can be retried");
+  assert.equal(await stage(await packet(1)), false, "a staged packet cannot be silently replaced");
+  assert.equal((await api(old, "delivery", await fresh(1))).status, 403, "not activated");
+  assert.equal(await activate(plan), false, "refuse to lock out retained device 2");
+  assert.equal(await stage(secondSealed), true);
+  assert.equal(await activate({ ...plan, relayPublic: oldRelay.publicShare }), false, "wrong Relay secret");
+  assert.equal(await activate(plan), true);
+  assert.equal((await api(updated, "delivery", await fresh(0))).status, 403);
+  assert.equal((await api(updated, "delivery", await fresh(2, devices[1].binding.deviceId))).status, 403);
+  assert.equal((await api(updated, "delivery", await fresh(1), stranger)).status, 403);
+  const signed = await fresh(1);
+  const received = await api(updated, "delivery", signed);
+  assert.equal(received.status, 200);
+  assert.equal(received.headers.get("cache-control"), "no-store");
+  assert.deepEqual(await received.json(), sealed);
+  assert.equal((await api(updated, "delivery", signed)).status, 403, "no nonce reuse");
+  const retry = await api(updated, "delivery", await fresh(1));
+  const { binding, receiver, credentials, proof } = devices[1];
+  const installed = await openThresholdDelivery(binding, receiver, await retry.json(), sender.publicKey, credentials);
+  const proofForRecord = epoch => signThresholdRequest(proof.privateKey, {
+    subject: "user", vaultId, deviceId: binding.deviceId, recordId: "row", enc: row.enc, epoch,
+    now: Math.floor(Date.now() / 1000),
+  });
+  assert.equal((await api(old, "contribute", await proofForRecord(1))).status, 403);
+  const result = await api(updated, "contribute", await proofForRecord(2));
+  assert.equal(result.status, 200);
+  const { contribution } = await result.json();
+  assert.equal(await openThresholdRecord(publicKey, "row", row, installed, contribution), "既存の架空ログ");
+  await assert.rejects(openThresholdRecord(publicKey, "row", row, oldDevice.secret, contribution));
+  assert.equal((await manage("revoke", devices[1].approval)).status, 200);
+  assert.equal((await api(updated, "delivery", await fresh(1))).status, 403);
+  assert.equal((await api(updated, "delivery", await fresh(2))).status, 200);
+});

@@ -22,7 +22,7 @@
     "test:sdk:local": "npm --prefix packages/passkey-vault-sdk test && npm --prefix packages/passkey-vault-sdk run check:pack",
     "test:integration": "npm run test:sdk && npm run test:access && npm run test:split",
     "test:threshold": "node --test scripts/threshold-contribution.test.mjs",
-    "test:threshold:integration": "node --test scripts/threshold-worker.test.mjs"
+    "test:threshold:integration": "node --test scripts/threshold-worker.test.mjs scripts/threshold-delivery.test.mjs"
   },
   "dependencies": {
     "@noble/curves": "2.0.1",
