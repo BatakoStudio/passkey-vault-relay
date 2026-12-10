@@ -19,18 +19,25 @@ const post = async (path, body = {}) => {
 let fixture, device, credentialId, unlock, session, enableReceiver, update, install, openPrepared, busy = false;
 const actions = {
   register: async () => {
-    if (fixture.approval && credentialId) {
-      const enrollment = await store.registerReceiver({ ...device, credentialId });
+    if (fixture.approval) {
+      let enrollment;
+      if (credentialId) {
+        enrollment = await store.registerReceiver({ ...device, credentialId });
+      } else {
+        const result = await store.beginRegistration({ ...device, label: "Passkey Vault 実機検証" });
+        if (result.state === "needs-verification") {
+          credentialId = result.credentialId;
+          sessionStorage.setItem("pv-credential:" + fixture.run, JSON.stringify(Array.from(credentialId)));
+          controls.register.textContent = "パスキーで登録を完了";
+          return "パスキーは作成済みです。この端末では、登録を完了するためにもう一度だけ認証が必要です。";
+        }
+        enrollment = result.enrollment;
+      }
       sessionStorage.removeItem("pv-credential:" + fixture.run);
       controls.register.disabled = true;
       return review(enrollment);
     }
     credentialId = await createThresholdPasskey({ deviceId: device.deviceId, label: "Passkey Vault 実機検証" });
-    if (fixture.approval) {
-      sessionStorage.setItem("pv-credential:" + fixture.run, JSON.stringify(Array.from(credentialId)));
-      controls.register.textContent = "登録を続ける";
-      return "パスキーを作成しました。「登録を続ける」を押してください。";
-    }
     controls.register.disabled = true;
     controls.protect.disabled = false;
     return "登録成功。次に「2 持ち分を保護」。";
@@ -189,10 +196,10 @@ async function start() {
       const saved = sessionStorage.getItem("pv-credential:" + fixture.run);
       if (saved) {
         credentialId = Uint8Array.from(JSON.parse(saved));
-        controls.register.textContent = "登録を続ける";
+        controls.register.textContent = "パスキーで登録を完了";
       }
       controls.register.disabled = false;
-      output.textContent = saved ? "「登録を続ける」を押してください。" : "「この端末を登録」を押してください。";
+      output.textContent = saved ? "「パスキーで登録を完了」を押してください。" : "「この端末を登録」を押してください。";
     }
     return;
   }

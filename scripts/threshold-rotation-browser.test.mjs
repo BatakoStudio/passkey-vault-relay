@@ -63,7 +63,7 @@ async function openChrome(t, url, ready = "未登録") {
     await poll(async () => {
       try { status = await js("document.querySelector('output')?.textContent"); }
       catch { return false; }
-      return status?.includes(text);
+      return (Array.isArray(text) ? text : [text]).some(part => status?.includes(part));
     }, "Expected: " + text).catch(() => { throw Error("Expected " + text + ", saw " + status); });
   };
   await cdp("WebAuthn.enable");
@@ -202,8 +202,14 @@ test("first enrollment stays locked until approval and updated browsing needs on
     const [a, b, admin] = await useLab(t, true, true);
     const codes = [];
     for (const browser of [a, b]) {
-      await browser.press("register", "パスキーを作成");
-      await browser.press("register", "承認待ち");
+      await browser.press("register", ["パスキーは作成済み", "承認待ち"]);
+      const fallback = await browser.js("document.querySelector('output').textContent.includes('パスキーは作成済み')");
+      if (fallback) {
+        const before = await browser.count();
+        await browser.reload("パスキーで登録を完了");
+        await browser.press("register", "承認待ち");
+        assert.equal(await browser.count(), before + 1);
+      }
       codes.push(await browser.js("document.querySelector('output').textContent.match(/[0-9a-f]{6}/)[0]"));
       assert.equal(await browser.js("document.getElementById('openRecord').disabled"), true);
 
