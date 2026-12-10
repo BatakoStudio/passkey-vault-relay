@@ -5,6 +5,7 @@ import { test } from "node:test";
 import { build } from "esbuild";
 import { exportJWK, generateKeyPair, SignJWT } from "jose";
 import { Miniflare, convertV4MiniflareOptions } from "miniflare";
+import { serveThresholdDeviceLab } from "./threshold-device-lab.mjs";
 import { verifyThresholdChrome } from "./threshold-chrome.mjs";
 import * as sdk from "../packages/passkey-vault-sdk/src/threshold.mjs";
 import { createThresholdDeviceProof, signThresholdRequest } from "../packages/passkey-vault-sdk/src/threshold-device.mjs";
@@ -139,6 +140,18 @@ test("SDK and isolated Worker open records through D1 and block a revoked device
   t.after(() => recoveredSession.close());
   assert.equal(await recoveredSession.open(publicKey, "row-1", row,
     (await remaining.json()).contribution), "架空ログ");
+
+  if (process.env.THRESHOLD_DEVICE_LAB === "1") {
+    const lab = await serveThresholdDeviceLab({
+      root, share: share.secret, publicKey, rows: [{ id: "row-1", row }, { id: "row-2", row: row2 }],
+      request: async (route, body) => fetch(body, await makeJWT("manager-a"), origin, route),
+      approve: async body => management("approve", { ...body, subject: "manager-a" }, await makeJWT("vault-owner")),
+      revoke: async body => management("revoke", body, await makeJWT("vault-owner")),
+      options: { url: process.env.THRESHOLD_LAB_ORIGIN },
+    });
+    console.log("DEVICE_LAB_LINK=" + lab.link);
+    await lab.wait();
+  }
 
   if (process.env.THRESHOLD_CHROME_BIN) {
     await t.test("Chrome PRF and IndexedDB persist enrollment but not the unlocked session", async browser => {
