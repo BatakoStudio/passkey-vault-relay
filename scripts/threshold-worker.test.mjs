@@ -28,10 +28,11 @@ test("SDK and isolated Worker open records through D1 and block a revoked device
   const output = await build({
     stdin: { resolveDir: root, contents: `
       import { createThresholdWorker } from "./src/threshold/worker.mjs";
+      export { ThresholdRegistry } from "./src/threshold/registry.mjs";
       import { createLocalJWKSet } from "jose";
       export default createThresholdWorker({ resolveKeys: createLocalJWKSet({ keys: [${JSON.stringify(jwk)}] }) });
     ` },
-    write: false, bundle: true, format: "esm", platform: "browser",
+    write: false, bundle: true, format: "esm", platform: "browser", external: ["cloudflare:workers"],
   });
   const share = sdk.createThresholdShare();
   const relay = sdk.createThresholdShare();
@@ -43,6 +44,12 @@ test("SDK and isolated Worker open records through D1 and block a revoked device
       ACCESS_TEAM_ORIGIN: issuer, ACCESS_AUDIENCE: audience, RELAY_ACCESS_ORIGIN: origin,
       RELAY_APPROVER_SUBJECTS: "vault-owner",
     },
+  }, {
+    name: "trusted-writer", modules: true, compatibilityDate: "2026-12-09",
+    serviceBindings: { REGISTRY: { name: "threshold", entrypoint: "ThresholdRegistry" } },
+    script: `export default { async fetch(request, env) {
+      return Response.json(await env.REGISTRY.register(await request.json()));
+    } }`,
   }] }));
   t.after(() => mf.dispose());
   const db = await mf.getD1Database("THRESHOLD_DB", "threshold");
@@ -64,9 +71,16 @@ test("SDK and isolated Worker open records through D1 and block a revoked device
   const session = await unlockThresholdSession(binding(0), secured, credentials(0));
   t.after(() => session.close());
   const row = await sdk.sealThresholdRecord(publicKey, "row-1", "架空ログ");
-  await db.prepare("INSERT INTO threshold_record VALUES (?,?,?)").bind("vault", "row-1", row.enc).run();
+  const writer = await mf.getWorker("trusted-writer");
+  const register = async (recordId, enc) => (await writer.fetch(origin + "/register", {
+    method: "POST", body: JSON.stringify({ vaultId: "vault", recordId, enc }),
+  })).json();
+  assert.equal(await register("row-1", row.enc), true);
+  assert.equal(await register("duplicate", row.enc), false);
+  assert.equal(await register("bad", "04" + "00".repeat(64)), false);
   const row2 = await sdk.sealThresholdRecord(publicKey, "row-2", "次ページ");
-  await db.prepare("INSERT INTO threshold_record VALUES (?,?,?)").bind("vault", "row-2", row2.enc).run();
+  assert.equal(await register("row-2", row2.enc), true);
+  assert.equal(await register("row-1", row2.enc), false);
   const proof = (i, recordId = "row-1", record = row) => signThresholdRequest(devices[i].privateKey, {
     subject: "manager-a", vaultId: "vault", deviceId: "device-" + i, recordId,
     enc: record.enc, now: Math.floor(Date.now() / 1000),
@@ -84,6 +98,10 @@ test("SDK and isolated Worker open records through D1 and block a revoked device
   assert.equal((await management("approve", enrollment(0), jwt)).status, 403);
   assert.equal((await management("approve", enrollment(0))).status, 200);
   assert.equal((await management("approve", enrollment(1))).status, 200);
+  const publicRegister = await mf.dispatchFetch(origin + "/api/threshold/register", {
+    method: "POST", headers: { "Cf-Access-Jwt-Assertion": approver, origin },
+  });
+  assert.equal(publicRegister.status, 404);
   const first = await proof(0);
   assert.equal((await fetch(first)).status, 401);
   assert.equal((await fetch(first, outsider)).status, 403);

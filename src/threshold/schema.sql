@@ -10,7 +10,8 @@ CREATE TABLE threshold_record (
   vault_id TEXT NOT NULL,
   record_id TEXT NOT NULL,
   enc TEXT NOT NULL,
-  PRIMARY KEY (vault_id, record_id)
+  PRIMARY KEY (vault_id, record_id),
+  UNIQUE (vault_id, enc)
 );
 CREATE TABLE threshold_nonce (
   vault_id TEXT NOT NULL,
