@@ -1,4 +1,5 @@
 // Isolated prototype. Not attached to a production route.
+import { isSubject } from "../access.mjs";
 import { p256 } from "@noble/curves/nist.js";
 import { bytesToHex, hexToBytes } from "@noble/curves/utils.js";
 
@@ -70,4 +71,24 @@ export async function issueThresholdContribution({ db, subject, request, resolve
 
 export async function pruneThresholdNonces(db, now) {
   await db.prepare("DELETE FROM threshold_nonce WHERE expires_at<=?").bind(now).run();
+}
+
+// These mutations are available only to an authenticated approver. Existing
+// device identifiers are immutable, including after their revocation.
+export async function approveThresholdDevice(db, request, vaultId) {
+  if (!id(vaultId) || request?.vaultId !== vaultId || !id(request.deviceId) ||
+      !isSubject(request.subject)) return false;
+  try { publicPoint(request.proofKey); } catch { return false; }
+  return Boolean(await db.prepare(`
+    INSERT INTO threshold_device(vault_id,device_id,subject,proof_key) VALUES (?,?,?,?)
+    ON CONFLICT(vault_id,device_id) DO NOTHING RETURNING device_id
+  `).bind(vaultId, request.deviceId, request.subject, request.proofKey).first());
+}
+
+export async function revokeThresholdDevice(db, request, vaultId, now) {
+  if (!id(vaultId) || request?.vaultId !== vaultId || !id(request.deviceId)) return false;
+  return Boolean(await db.prepare(`
+    UPDATE threshold_device SET revoked_at=? WHERE vault_id=? AND device_id=? AND revoked_at IS NULL
+    RETURNING device_id
+  `).bind(now, vaultId, request.deviceId).first());
 }

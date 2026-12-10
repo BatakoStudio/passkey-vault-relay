@@ -1,6 +1,6 @@
 // Separate experimental entry point; not routed by the existing Relay Worker.
 import { accessConfig, accessIdentity } from "../access.mjs";
-import { issueThresholdContribution, pruneThresholdNonces } from "./contribution.mjs";
+import { approveThresholdDevice, issueThresholdContribution, pruneThresholdNonces, revokeThresholdDevice } from "./contribution.mjs";
 
 const answer = (status, value) => Response.json(value, { status, headers: {
   "cache-control": "no-store", "x-content-type-options": "nosniff",
@@ -29,8 +29,11 @@ export function createThresholdWorker({ resolveKeys } = {}) {
   return {
     async fetch(request, env) {
       const url = new URL(request.url);
+      const contribution = url.pathname === "/api/threshold/contribute";
+      const approve = url.pathname === "/api/threshold/devices/approve";
+      const revoke = url.pathname === "/api/threshold/devices/revoke";
       if (env.ENABLE_THRESHOLD_EXPERIMENT !== "1" ||
-          request.method !== "POST" || url.pathname !== "/api/threshold/contribute") {
+          request.method !== "POST" || !(contribution || approve || revoke)) {
         return answer(404, { error: "not found" });
       }
       try {
@@ -40,10 +43,18 @@ export function createThresholdWorker({ resolveKeys } = {}) {
         }
         const actor = await accessIdentity(request, config, resolveKeys);
         if (!actor) return answer(401, { error: "authentication required" });
+        if (!contribution && !actor.canApprove) return answer(403, { error: "not authorized" });
         let payload;
         try { payload = await boundedBody(request); } catch { return answer(400, { error: "invalid request" }); }
+        const now = Math.floor(Date.now() / 1000);
+        if (approve || revoke) {
+          const ok = approve
+            ? await approveThresholdDevice(env.THRESHOLD_DB, payload, env.THRESHOLD_VAULT_ID)
+            : await revokeThresholdDevice(env.THRESHOLD_DB, payload, env.THRESHOLD_VAULT_ID, now);
+          return ok ? answer(200, { ok: true }) : answer(403, { error: "not authorized" });
+        }
         const result = await issueThresholdContribution({
-          db: env.THRESHOLD_DB, subject: actor.subject, request: payload, now: Math.floor(Date.now() / 1000),
+          db: env.THRESHOLD_DB, subject: actor.subject, request: payload, now,
           resolveShare: async vault => vault === env.THRESHOLD_VAULT_ID ? env.THRESHOLD_RELAY_SHARE : null,
         });
         return result ? answer(200, result) : answer(403, { error: "not authorized" });

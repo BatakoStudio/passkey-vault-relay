@@ -21,6 +21,7 @@ test("SDK and isolated Worker open records through D1 and block a revoked device
     .setIssuer(issuer).setAudience(audience).setIssuedAt().setExpirationTime("5m").sign(signing.privateKey);
   const jwt = await makeJWT("manager-a");
   const outsider = await makeJWT("manager-b");
+  const approver = await makeJWT("vault-owner");
   const output = await build({
     stdin: { resolveDir: root, contents: `
       import { createThresholdWorker } from "./src/threshold/worker.mjs";
@@ -37,6 +38,7 @@ test("SDK and isolated Worker open records through D1 and block a revoked device
     d1Databases: ["THRESHOLD_DB"], bindings: {
       ENABLE_THRESHOLD_EXPERIMENT: "1", THRESHOLD_RELAY_SHARE: relay.secret, THRESHOLD_VAULT_ID: "vault",
       ACCESS_TEAM_ORIGIN: issuer, ACCESS_AUDIENCE: audience, RELAY_ACCESS_ORIGIN: origin,
+      RELAY_APPROVER_SUBJECTS: "vault-owner",
     },
   }] }));
   t.after(() => mf.dispose());
@@ -44,22 +46,25 @@ test("SDK and isolated Worker open records through D1 and block a revoked device
   const sql = await readFile(new URL("../src/threshold/schema.sql", import.meta.url), "utf8");
   for (const part of sql.trim().split(/;\s*(?=CREATE)/)) await db.prepare(part).run();
   const devices = await Promise.all([0, 1].map(() => createThresholdDeviceProof()));
-  for (const [i, device] of devices.entries()) {
-    await db.prepare("INSERT INTO threshold_device VALUES (?,?,?,?,NULL)")
-      .bind("vault", "device-" + i, "manager-a", device.proofKey).run();
-  }
   const row = await sdk.sealThresholdRecord(publicKey, "row-1", "架空ログ");
   await db.prepare("INSERT INTO threshold_record VALUES (?,?,?)").bind("vault", "row-1", row.enc).run();
   const proof = i => signThresholdRequest(devices[i].privateKey, {
     subject: "manager-a", vaultId: "vault", deviceId: "device-" + i, recordId: "row-1",
     enc: row.enc, now: Math.floor(Date.now() / 1000),
   });
-  async function fetch(body, token, from = origin) {
+  async function fetch(body, token, from = origin, route = "contribute") {
     const headers = { "content-type": "application/json", origin: from };
     if (token) headers["Cf-Access-Jwt-Assertion"] = token;
-    return mf.dispatchFetch(origin + "/api/threshold/contribute", { method: "POST", headers, body: JSON.stringify(body) });
+    return mf.dispatchFetch(origin + "/api/threshold/" + route, { method: "POST", headers, body: JSON.stringify(body) });
   }
 
+  const management = (route, body, token = approver) => fetch(body, token, origin, "devices/" + route);
+  const enrollment = i => ({
+    vaultId: "vault", deviceId: "device-" + i, proofKey: devices[i].proofKey, subject: "manager-a",
+  });
+  assert.equal((await management("approve", enrollment(0), jwt)).status, 403);
+  assert.equal((await management("approve", enrollment(0))).status, 200);
+  assert.equal((await management("approve", enrollment(1))).status, 200);
   const first = await proof(0);
   assert.equal((await fetch(first)).status, 401);
   assert.equal((await fetch(first, outsider)).status, 403);
@@ -72,8 +77,9 @@ test("SDK and isolated Worker open records through D1 and block a revoked device
   assert.equal(await sdk.openThresholdRecord(publicKey, "row-1", row, share.secret, keys.contribution), "架空ログ");
   assert.equal((await fetch(first, jwt)).status, 403);
 
-  await db.prepare("UPDATE threshold_device SET revoked_at=? WHERE vault_id=? AND device_id=?")
-    .bind(Math.floor(Date.now() / 1000), "vault", "device-0").run();
+  assert.equal((await management("revoke", enrollment(0), jwt)).status, 403);
+  assert.equal((await management("revoke", enrollment(0))).status, 200);
+  assert.equal((await management("approve", enrollment(0))).status, 403);
   assert.equal((await fetch(await proof(0), jwt)).status, 403);
   const remaining = await fetch(await proof(1), jwt);
   assert.equal(remaining.status, 200);
