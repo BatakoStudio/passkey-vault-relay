@@ -67,22 +67,26 @@ async function openChrome(t, url) {
     }, "Expected: " + text).catch(() => { throw Error("Expected " + text + ", saw " + status); });
   };
   await cdp("WebAuthn.enable");
-  await cdp("WebAuthn.addVirtualAuthenticator", { options: {
+  const { authenticatorId } = await cdp("WebAuthn.addVirtualAuthenticator", { options: {
     protocol: "ctap2", ctap2Version: "ctap2_1", transport: "internal", hasResidentKey: true,
     hasUserVerification: true, hasPrf: true, isUserVerified: true, automaticPresenceSimulation: true,
   } });
   await cdp("Page.navigate", { url });
   await wait("未登録");
+  const click = async button => assert.equal(await js(`(() => {
+    const button = document.getElementById(${JSON.stringify(button)});
+    if (!button || button.disabled || button.hidden) return false;
+    button.click();
+    return true;
+  })()`), true, button + " was not enabled");
   return {
-    async press(button, message) {
-      assert.equal(await js(`(() => {
-        const button = document.getElementById(${JSON.stringify(button)});
-        if (!button || button.disabled) return false;
-        button.click();
-        return true;
-      })()`), true, button + " was not enabled");
-      await wait(message);
+    click,
+    async press(button, message) { await click(button); await wait(message); },
+    async count() {
+      const { credentials } = await cdp("WebAuthn.getCredentials", { authenticatorId });
+      return credentials.reduce((sum, c) => sum + c.signCount, 0);
     },
+    setPresence: enabled => cdp("WebAuthn.setAutomaticPresenceSimulation", { authenticatorId, enabled }),
     async reload(message) {
       const before = await js("performance.timeOrigin");
       await cdp("Page.reload");
@@ -95,8 +99,7 @@ async function openChrome(t, url) {
   };
 }
 
-test("two Chrome sessions use the visible rotation page and recover after interruption",
-  { skip: !chrome, timeout: 60000 }, async t => {
+async function useLab(t, onePasskey) {
     const probe = createServer().listen(0, "127.0.0.1");
     await once(probe, "listening");
     const port = probe.address().port;
@@ -105,14 +108,19 @@ test("two Chrome sessions use the visible rotation page and recover after interr
     delete env.NODE_TEST_CONTEXT;
     const child = spawn(process.execPath, ["scripts/threshold-delivery.test.mjs"], {
       cwd: root, env: { ...env, THRESHOLD_ROTATION_LAB: "1", THRESHOLD_LAB_ORIGIN: "",
-        THRESHOLD_LAB_PORT: String(port) }, stdio: ["ignore", "pipe", "ignore"],
+        THRESHOLD_LAB_PORT: String(port), THRESHOLD_ONE_PASSKEY_LAB: onePasskey ? "1" : "0" }, stdio: ["ignore", "pipe", "ignore"],
     });
     const done = stopped(child), lines = createInterface({ input: child.stdout });
     t.after(async () => { lines.close(); child.kill(); await done; });
     let url;
     lines.on("line", line => { if (line.startsWith("ROTATION_LAB_LINK=")) url = line.slice(18); });
     await poll(() => url, "Rotation lab did not start");
-    const [a, b] = await Promise.all([openChrome(t, url), openChrome(t, url)]);
+    return Promise.all([openChrome(t, url), openChrome(t, url)]);
+}
+
+test("two Chrome sessions use the visible rotation page and recover after interruption",
+  { skip: !chrome, timeout: 60000 }, async t => {
+    const [a, b] = await useLab(t, false);
     for (const browser of [a, b]) {
       await browser.press("register", "登録成功");
       await browser.press("protect", "保護成功");
@@ -134,4 +142,39 @@ test("two Chrome sessions use the visible rotation page and recover after interr
     await b.press("read1", "復号成功: 架空ログ");
     await b.reload("端末登録済み");
     await b.press("check", "この端末は更新済みです");
+  });
+
+test("opening a log after rotation saves the new share with exactly one PRF assertion",
+  { skip: !chrome, timeout: 60000 }, async t => {
+    const [a, b] = await useLab(t, true);
+    for (const browser of [a, b]) {
+      await browser.press("register", "登録成功");
+      await browser.press("protect", "保護成功");
+      await browser.press("receiver", "端末登録済み");
+      const before = await browser.count();
+      await browser.press("openRecord", "復号成功: 架空ログ");
+      assert.equal(await browser.count(), before + 1);
+      await browser.press("readNext", "復号成功: 次の架空ログ");
+      assert.equal(await browser.count(), before + 1);
+    }
+    await a.press("revoke", "失効済み");
+    await b.press("rotate", "検証用の鍵を更新しました");
+    await a.reload("端末登録済み");
+    const countA = await a.count();
+    await a.press("openRecord", "403: この端末ではログを開けません");
+    assert.equal(await a.count(), countA);
+
+    const countB = await b.count();
+    await b.setPresence(false);
+    await b.click("openRecord"); // Interrupt while the authenticator is awaiting presence.
+    await b.reload("端末登録済み");
+    assert.equal(await b.count(), countB);
+    await b.setPresence(true);
+    await b.press("openRecord", "復号成功: 架空ログ");
+    assert.equal(await b.count(), countB + 1, "the rotation and the first record used one assertion");
+    await b.press("readNext", "復号成功: 次の架空ログ");
+    assert.equal(await b.count(), countB + 1);
+    await b.reload("端末登録済み");
+    await b.press("openRecord", "復号成功: 架空ログ");
+    assert.equal(await b.count(), countB + 2, "persisted new share opens with one assertion");
   });

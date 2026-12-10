@@ -16,7 +16,7 @@ const post = async (path, body = {}) => {
   }
   return response.json();
 };
-let fixture, device, credentialId, unlock, session, enableReceiver, update, install, busy = false;
+let fixture, device, credentialId, unlock, session, enableReceiver, update, install, openPrepared, busy = false;
 const actions = {
   register: async () => {
     credentialId = await createThresholdPasskey({ deviceId: device.deviceId, label: "Passkey Vault 実機検証" });
@@ -41,15 +41,37 @@ const actions = {
   receiver: async () => {
     const enrollment = await enableReceiver();
     await prepare(enrollment);
-    return "端末登録済み。次に「3 パスキーで解除」。";
+    return fixture.onePasskey ? "端末登録済み。次に「ログを開く」。" : "端末登録済み。次に「3 パスキーで解除」。";
   },
   rotate: async () => {
     await post("/lab/rotate", device);
     session?.close();
     session = null;
     controls.read1.disabled = controls.read2.disabled = controls.rotate.disabled = true;
+    if (fixture.onePasskey) {
+      controls.readNext.disabled = true;
+      await refreshOpen();
+      return "検証用の鍵を更新しました。次に「ログを開く」。";
+    }
     return "検証用の鍵を更新しました。次に「更新を確認」。";
   },
+  openRecord: async () => {
+    session?.close();
+    session = null;
+    controls.readNext.disabled = true;
+    if (!openPrepared) return "403: この端末ではログを開けません。";
+    try {
+      session = await openPrepared();
+      const value = await open(0);
+      controls.readNext.disabled = !value.startsWith("復号成功");
+      if (controls.readNext.disabled) await refreshOpen();
+      return value;
+    } catch (error) {
+      await refreshOpen();
+      throw error;
+    }
+  },
+  readNext: () => open(1),
   check: async () => {
     update = install = null;
     controls.unwrap.disabled = controls.save.disabled = true;
@@ -82,13 +104,21 @@ const actions = {
   revoke: async () => {
     await post("/lab/revoke", device);
     controls.revoke.disabled = true;
-    return "失効済み。再度「4 1件目を復号」を押すと403になる。";
+    return fixture.onePasskey ? "失効済み。この端末ではログを開けません。" :
+      "失効済み。再度「4 1件目を復号」を押すと403になる。";
   },
 };
 async function open(index) {
   const { id, row } = fixture.rows[index];
   try { return "復号成功: " + await session.open(fixture.publicKey, id, row); }
   catch (error) { if (error.status === 403) return "403: 復号要求を拒否。"; throw error; }
+}
+async function refreshOpen() {
+  controls.openRecord.disabled = true;
+  openPrepared = null;
+  try { openPrepared = await client.prepareOpen(device, fixture.sender); }
+  catch (error) { if (error.status !== 403) throw error; }
+  finally { controls.openRecord.disabled = false; }
 }
 async function prepare(enrollment) {
   controls.register.disabled = controls.protect.disabled = true;
@@ -98,7 +128,8 @@ async function prepare(enrollment) {
     return;
   }
   await post("/lab/approve", enrollment);
-  unlock = await client.prepareUnlock(device);
+  if (fixture.onePasskey) await refreshOpen();
+  else unlock = await client.prepareUnlock(device);
   controls.register.disabled = controls.protect.disabled = true;
   controls.unlock.disabled = controls.revoke.disabled = false;
   if (fixture.sender) {
@@ -131,6 +162,7 @@ async function start() {
     await prepare(enrollment);
     output.textContent = fixture.sender && !enrollment.deliveryKey
       ? "「更新を受け取る端末登録」を押す。"
+      : fixture.onePasskey ? "端末登録済み。「ログを開く」を押してください。"
       : "端末登録済み。初回は「3 パスキーで解除」。鍵を更新後なら「更新を確認」。";
   } else {
     if (!fixture.share) throw Error("更新開始後の新規登録はできません");
@@ -138,4 +170,8 @@ async function start() {
     output.textContent = "未登録。「1 パスキーを登録」を押す。";
   }
 }
+document.addEventListener("visibilitychange", () => {
+  if (!fixture?.onePasskey || document.hidden || controls.openRecord.disabled || busy) return;
+  refreshOpen().catch(error => { output.textContent = error.message; });
+});
 start().catch(error => { output.textContent = error.message; });

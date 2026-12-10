@@ -99,9 +99,9 @@ test("SDK and isolated Worker open records through D1 and block a revoked device
   assert.equal((await fetch({}, jwt, "https://elsewhere.invalid", "session")).status, 403);
   assert.equal((await fetch({ subject: "vault-owner" }, jwt, origin, "session")).status, 400);
   assert.deepEqual(await (await fetch({}, jwt, origin, "session")).json(),
-    { subject: "manager-a", canApprove: false });
+    { subject: "manager-a", canApprove: false, epoch: 1 });
   assert.deepEqual(await (await fetch({}, approver, origin, "session")).json(),
-    { subject: "vault-owner", canApprove: true });
+    { subject: "vault-owner", canApprove: true, epoch: 1 });
   const management = (route, body, token = approver) => fetch(body, token, origin, "devices/" + route);
   const enrollment = i => ({
     vaultId: "vault", deviceId: "device-" + i, proofKey: devices[i].proofKey, subject: "manager-a",

@@ -95,7 +95,8 @@ test("isolated Workers release authenticated rotation packets only to retained d
         }, newDevice.secret, sender.keyPair));
         return await stage(packets.get(deviceId)) && await activate(plan);
       } },
-      options: { port: Number(process.env.THRESHOLD_LAB_PORT ?? 18793), url: process.env.THRESHOLD_LAB_ORIGIN || undefined },
+      options: { port: Number(process.env.THRESHOLD_LAB_PORT ?? 18793), url: process.env.THRESHOLD_LAB_ORIGIN || undefined,
+        onePasskey: process.env.THRESHOLD_ONE_PASSKEY_LAB === "1" },
     });
     console.log("ROTATION_LAB_LINK=" + lab.link);
     await lab.wait();
@@ -134,6 +135,7 @@ test("isolated Workers release authenticated rotation packets only to retained d
   assert.equal(await stage(secondSealed), true);
   assert.equal(await activate({ ...plan, relayPublic: oldRelay.publicShare }), false, "wrong Relay secret");
   assert.equal(await activate(plan), true);
+  assert.equal((await (await api(updated, "session", {})).json()).epoch, 2);
   assert.equal((await api(updated, "delivery", await fresh(0))).status, 403);
   assert.equal((await api(updated, "delivery", await fresh(2, devices[1].binding.deviceId))).status, 403);
   assert.equal((await api(updated, "delivery", await fresh(1), stranger)).status, 403);

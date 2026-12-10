@@ -5,7 +5,7 @@ import { once } from "node:events";
 import { setTimeout as delay } from "node:timers/promises";
 import { build } from "esbuild";
 
-const html = rotation => `<!doctype html><html lang="ja"><meta charset="utf-8">
+const html = (rotation, onePasskey) => `<!doctype html><html lang="ja"><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Passkey Vault 実機検証</title><style>
 body{font:17px system-ui;max-width:36rem;margin:2rem auto;padding:0 1rem}
@@ -14,16 +14,21 @@ output{display:block;margin:1rem 0;background:#f2f2f2;color:#171717;padding:1rem
 </style><h1>Passkey Vault 実機検証</h1>
 <p>架空データのみ。通常タブで開いてください。各ボタンで必要なときだけパスキーを求めます。</p>
 <button disabled id="register">1 パスキーを登録</button><button disabled id="protect">2 持ち分を保護</button>
-<button disabled id="unlock">3 パスキーで解除</button><button disabled id="read1">4 1件目を復号</button>
-<button disabled id="read2">5 2件目を復号</button><button disabled id="revoke">6 この検証端末を失効</button>
+<button disabled id="unlock"${onePasskey ? " hidden" : ""}>3 パスキーで解除</button>
+<button disabled id="read1"${onePasskey ? " hidden" : ""}>4 1件目を復号</button>
+<button disabled id="read2"${onePasskey ? " hidden" : ""}>5 2件目を復号</button>
+${onePasskey ? `<button disabled id="openRecord">ログを開く</button>
+<button disabled id="readNext">次のログ</button><h2>管理者の操作（検証用）</h2>` : ""}
+<button disabled id="revoke">${onePasskey ? "この端末を失効" : "6 この検証端末を失効"}</button>
 ${rotation ? `<button disabled id="receiver">更新を受け取る端末登録</button>
 <button disabled id="rotate">検証用の鍵を更新</button>
-<button disabled id="check">更新を確認</button>
-<button disabled id="unwrap">新しい持ち分をパスキーで開く</button>
-<button disabled id="save">新しい持ち分を保存</button>` : ""}
+<button disabled id="check"${onePasskey ? " hidden" : ""}>更新を確認</button>
+<button disabled id="unwrap"${onePasskey ? " hidden" : ""}>新しい持ち分をパスキーで開く</button>
+<button disabled id="save"${onePasskey ? " hidden" : ""}>新しい持ち分を保存</button>` : ""}
 <output aria-live="polite">準備中</output><script defer src="/fixture.js"></script></html>`;
 
 export async function serveThresholdDeviceLab({ root, share, publicKey, rows, request, approve, revoke, rotation, options = {} }) {
+  const onePasskey = Boolean(rotation && options.onePasskey);
   const port = options.port ?? 18792;
   const local = options.url ?? "http://localhost:" + port;
   const origin = new URL(local);
@@ -47,7 +52,7 @@ export async function serveThresholdDeviceLab({ root, share, publicKey, rows, re
     const json = (code, value) => res.writeHead(code, { "content-type": "application/json" }).end(JSON.stringify(value));
     try {
       if (req.method === "GET" && req.url === "/") {
-        return res.writeHead(200, { "content-type": "text/html; charset=utf-8" }).end(html(rotation));
+        return res.writeHead(200, { "content-type": "text/html; charset=utf-8" }).end(html(rotation, onePasskey));
       }
       if (req.method === "GET" && req.url === "/fixture.js") {
         return res.writeHead(200, { "content-type": "text/javascript" }).end(bundle.outputFiles[0].text);
@@ -67,7 +72,7 @@ export async function serveThresholdDeviceLab({ root, share, publicKey, rows, re
       let payload;
       try { payload = JSON.parse(Buffer.concat(chunks)); } catch { return json(400, {}); }
       if (req.url === "/lab/fixture") return json(200, { run, share: generation === 1 ? share : null,
-        publicKey, rows, sender: rotation?.sender });
+        publicKey, rows, sender: rotation?.sender, onePasskey });
       if (["/lab/approve", "/lab/revoke", "/lab/rotate"].includes(req.url)) {
         const { deviceId, proofKey, vaultId, deliveryKey } = payload ?? {};
         if (vaultId !== "vault" || !/^lab-[a-f0-9]{32}$/.test(deviceId ?? "")) return json(400, {});

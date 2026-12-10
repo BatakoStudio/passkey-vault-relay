@@ -1,7 +1,7 @@
 // Separate experimental entry point; not routed by the existing Relay Worker.
 import { getThresholdDelivery } from "./delivery.mjs";
 import { accessConfig, accessIdentity } from "../access.mjs";
-import { approveThresholdDevice, issueThresholdContribution, pruneThresholdNonces, revokeThresholdDevice } from "./contribution.mjs";
+import { activeThresholdEpoch, approveThresholdDevice, issueThresholdContribution, pruneThresholdNonces, revokeThresholdDevice } from "./contribution.mjs";
 
 const answer = (status, value) => Response.json(value, { status, headers: {
   "cache-control": "no-store", "x-content-type-options": "nosniff",
@@ -53,7 +53,8 @@ export function createThresholdWorker({ resolveKeys } = {}) {
           if (!payload || Array.isArray(payload) || typeof payload !== "object" || Object.keys(payload).length) {
             return answer(400, { error: "invalid request" });
           }
-          return answer(200, { subject: actor.subject, canApprove: actor.canApprove });
+          const { epoch } = await activeThresholdEpoch(env.THRESHOLD_DB, env.THRESHOLD_VAULT_ID);
+          return answer(200, { subject: actor.subject, canApprove: actor.canApprove, epoch });
         }
         const now = Math.floor(Date.now() / 1000);
         if (delivery) {
