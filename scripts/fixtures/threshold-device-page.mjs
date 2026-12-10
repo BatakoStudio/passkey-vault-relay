@@ -3,6 +3,7 @@ import { createThresholdBrowserClient, createThresholdBrowserStore, createThresh
 const output = document.querySelector("output");
 const controls = Object.fromEntries([...document.querySelectorAll("button")].map(b => [b.id, b]));
 const store = createThresholdBrowserStore();
+const recoveryTab = new URLSearchParams(location.search).get("recovery") === "1";
 const token = location.hash.slice(1) || sessionStorage.getItem("pv-lab");
 const fixtureFetch = (url, init) => fetch(url, { ...init, headers: { ...init?.headers, "x-fixture-token": token } });
 const client = createThresholdBrowserClient({ fetcher: fixtureFetch, devices: store });
@@ -179,9 +180,11 @@ async function start() {
   if (!isSecureContext || !globalThis.PublicKeyCredential) throw Error("セキュア接続とWebAuthnが必要です");
   if (!/^[0-9a-f]{64}$/.test(token ?? "")) throw Error("案内された検証リンクを開いてください");
   sessionStorage.setItem("pv-lab", token);
-  if (location.hash) history.replaceState(null, "", location.pathname);
+  if (location.hash) history.replaceState(null, "", location.pathname + location.search);
   fixture = await post("/lab/fixture");
-  const name = "pv-device:" + fixture.run;
+  if (recoveryTab) fixture.run += ":new-device";
+  if (recoveryTab && !fixture.recovery) throw Error("この画面は復旧検証に対応していません");
+  const name = "pv-device:" + fixture.run + (recoveryTab ? ":recovery" : "");
   let deviceId = localStorage.getItem(name);
   if (!deviceId) {
     deviceId = "lab-" + Array.from(crypto.getRandomValues(new Uint8Array(16)), b => b.toString(16).padStart(2, "0")).join("");

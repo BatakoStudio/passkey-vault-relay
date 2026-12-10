@@ -31,9 +31,15 @@ ${rotation ? `<button disabled id="receiver"${approval ? " hidden" : ""}>更新�
 export async function serveThresholdDeviceLab({ root, share, publicKey, rows, request, approve, revoke, rotation, options = {} }) {
   const onePasskey = Boolean(rotation && options.onePasskey);
   const approval = Boolean(onePasskey && options.approval);
+  const recovery = Boolean(approval && options.recovery);
   const adminToken = randomBytes(32);
   const pending = new Map(), ready = new Set();
-  const adminHtml = '<!doctype html><html lang="ja"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>端末管理（検証用）</title><h1>端末管理（検証用）</h1><button id="refresh">申請を更新</button><button id="rotate">残した端末向けに鍵を更新</button><ul id="devices"></ul><output aria-live="polite"></output><script defer src="/admin.js"></script>';
+  const adminHtml = `<!doctype html><html lang="ja"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>端末管理（検証用）</title><h1>端末管理（検証用）</h1><button id="refresh">申請を更新</button><button id="rotate">残した端末向けに鍵を更新</button><ul id="devices"></ul>${recovery ? `<h2>全端末を失った場合の復旧（架空データ）</h2>
+  <button id="backup">現在の復旧資料を取得</button><a id="backupFile" hidden>暗号化バックアップを保存</a>
+  <p><label>復旧鍵 <input id="issuedKey" readonly size="34"></label></p>
+  <p><label>復旧用バックアップ <input id="restoreFile" type="file" accept=".json,application/json"></label></p>
+  <p><label>復旧鍵を貼る <input id="restoreKey" type="password" autocomplete="off"></label></p>
+  ` : ""}<output aria-live="polite"></output><script defer src="/admin.js"></script>`;
   const port = options.port ?? 18792;
   const local = options.url ?? "http://localhost:" + port;
   const origin = new URL(local);
@@ -58,7 +64,7 @@ export async function serveThresholdDeviceLab({ root, share, publicKey, rows, re
       "default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'");
     const json = (code, value) => res.writeHead(code, { "content-type": "application/json" }).end(JSON.stringify(value));
     try {
-      if (req.method === "GET" && req.url === "/") {
+      if (req.method === "GET" && (req.url === "/" || recovery && req.url === "/?recovery=1")) {
         return res.writeHead(200, { "content-type": "text/html; charset=utf-8" }).end(html(rotation, onePasskey, approval));
       }
       if (req.method === "GET" && req.url === "/fixture.js") {
@@ -86,7 +92,8 @@ export async function serveThresholdDeviceLab({ root, share, publicKey, rows, re
       let payload;
       try { payload = JSON.parse(Buffer.concat(chunks)); } catch { return json(400, {}); }
       if (req.url === "/lab/fixture") return json(200, { run, share: !approval && generation === 1 ? share : null,
-        publicKey, rows, sender: rotation?.sender, onePasskey, approval });
+        publicKey, rows, sender: rotation?.sender, onePasskey, approval, recovery });
+      const zeroActive = () => ready.size === revoked.size;
       if (approval && req.url === "/lab/apply") {
         const { vaultId, deviceId, proofKey, deliveryKey } = payload ?? {};
         if (vaultId !== "vault" || typeof deviceId !== "string" || !/^lab-[a-f0-9]{32}$/.test(deviceId) ||
@@ -95,16 +102,21 @@ export async function serveThresholdDeviceLab({ root, share, publicKey, rows, re
         const existing = pending.get(deviceId);
         if (existing) return existing.proofKey === proofKey && existing.deliveryKey === deliveryKey ?
           json(200, { approved: ready.has(deviceId), revoked: revoked.has(deviceId) }) : json(403, {});
-        if (generation !== 1 || pending.size >= 2) return json(409, { error: "この検証は2台だけ登録できます" });
+        const canRegister = generation === 1 && pending.size < 2 ||
+          recovery && generation === 2 && ready.size === 2 && zeroActive() && pending.size < 3;
+        if (!canRegister) return json(409, { error: "現在は新しい端末を登録できません" });
         pending.set(deviceId, { vaultId, deviceId, proofKey, deliveryKey });
         return json(200, { approved: false });
       }
       if (management && req.url === "/admin/list") return json(200, {
-        generation, devices: [...pending.keys()].map(deviceId => ({
+        generation, recovery, devices: [...pending.keys()].map(deviceId => ({
           deviceId, code: deviceId.slice(-6), approved: ready.has(deviceId), revoked: revoked.has(deviceId),
         })),
       });
-      if (management && ["/admin/approve", "/admin/revoke", "/admin/rotate"].includes(req.url)) {
+      if (management && recovery && req.url === "/admin/backup") {
+        return json(200, await rotation.backup(generation));
+      }
+      if (management && ["/admin/approve", "/admin/revoke", "/admin/rotate", "/admin/restore"].includes(req.url)) {
         if (mutating) return json(409, { error: "操作を実行中です" });
         mutating = true;
         try {
@@ -122,8 +134,31 @@ export async function serveThresholdDeviceLab({ root, share, publicKey, rows, re
             ready.add(id);
             return json(200, { ok: true });
           }
+          if (req.url === "/admin/restore") {
+            const row = pending.get(id);
+            if (!recovery || generation !== 2 || !zeroActive() || !row || revoked.has(id) || ready.has(id)) {
+              return json(409, { error: "失効済みではない新しい端末の申請が必要です" });
+            }
+            try {
+              const ok = await rotation.restore(row, payload.backup, payload.recoveryKey, {
+                approve: async () => {
+                  if (allowed.has(id)) return true;
+                  const reply = await approve(row);
+                  if (reply.status !== 200) return false;
+                  allowed.set(id, row);
+                  return true;
+                },
+              });
+              if (!ok) return json(409, { error: "復旧用の登録を完了できませんでした" });
+            } catch {
+              return json(409, { error: "現在の世代のバックアップと正しい復旧鍵が必要です" });
+            }
+            ready.add(id);
+            return json(200, { ok: true });
+          }
           if (req.url === "/admin/revoke") {
-            if (ready.size !== 2 || revoked.size !== 0 || !ready.has(id)) {
+            const mayRevokeLast = recovery && generation === 2 && revoked.size === 1;
+            if (ready.size !== 2 || (!mayRevokeLast && revoked.size !== 0) || !ready.has(id) || revoked.has(id)) {
               return json(409, { error: "2台承認したあとに、片方を失効してください" });
             }
             const reply = await revoke({ vaultId: "vault", deviceId: id });

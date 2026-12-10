@@ -54,7 +54,7 @@ async function openChrome(t, url, ready = "未登録") {
     ws.send(JSON.stringify({ id, method, params }));
   });
   const js = async expression => {
-    const response = await cdp("Runtime.evaluate", { expression, returnByValue: true, userGesture: true });
+    const response = await cdp("Runtime.evaluate", { expression, awaitPromise: true, returnByValue: true, userGesture: true });
     if (response.exceptionDetails) throw Error("Fixture expression failed");
     return response.result.value;
   };
@@ -112,7 +112,7 @@ async function openChrome(t, url, ready = "未登録") {
   };
 }
 
-async function useLab(t, onePasskey, approval = false) {
+async function useLab(t, onePasskey, approval = false, recovery = false) {
     const probe = createServer().listen(0, "127.0.0.1");
     await once(probe, "listening");
     const port = probe.address().port;
@@ -121,7 +121,7 @@ async function useLab(t, onePasskey, approval = false) {
     delete env.NODE_TEST_CONTEXT;
     const child = spawn(process.execPath, ["scripts/threshold-delivery.test.mjs"], {
       cwd: root, env: { ...env, THRESHOLD_ROTATION_LAB: "1", THRESHOLD_LAB_ORIGIN: "",
-        THRESHOLD_LAB_PORT: String(port), THRESHOLD_ONE_PASSKEY_LAB: onePasskey ? "1" : "0", THRESHOLD_APPROVAL_LAB: approval ? "1" : "0" }, stdio: ["ignore", "pipe", "ignore"],
+        THRESHOLD_LAB_PORT: String(port), THRESHOLD_ONE_PASSKEY_LAB: onePasskey ? "1" : "0", THRESHOLD_APPROVAL_LAB: approval ? "1" : "0", THRESHOLD_RECOVERY_LAB: recovery ? "1" : "0" }, stdio: ["ignore", "pipe", "ignore"],
     });
     const done = stopped(child), lines = createInterface({ input: child.stdout });
     t.after(async () => { lines.close(); child.kill(); await done; });
@@ -132,8 +132,10 @@ async function useLab(t, onePasskey, approval = false) {
     });
     await poll(() => url && (!approval || admin), "Rotation lab did not start");
     if (!approval) return Promise.all([openChrome(t, url), openChrome(t, url)]);
-    return Promise.all([openChrome(t, url, "この端末を登録"), openChrome(t, url, "この端末を登録"),
+    const views = await Promise.all([openChrome(t, url, "この端末を登録"), openChrome(t, url, "この端末を登録"),
       openChrome(t, admin, "申請を更新")]);
+    if (recovery) views.push(() => openChrome(t, url.replace("/#", "/?recovery=1#"), "この端末を登録"));
+    return views;
 }
 
 test("two Chrome sessions use the visible rotation page and recover after interruption",
@@ -232,4 +234,57 @@ test("first enrollment stays locked until approval and updated browsing needs on
     const before = await b.count();
     await b.press("openRecord", "復号成功: 架空ログ");
     assert.equal(await b.count(), before + 1);
+  });
+
+test("all prior devices stay revoked while a new browser restores from the current backup",
+  { skip: !chrome, timeout: 60000 }, async t => {
+    const [a, b, admin, openReplacement] = await useLab(t, true, true, true);
+    async function apply(browser) {
+      await browser.press("register", ["パスキーは作成済み", "承認待ち"]);
+      if (await browser.js("document.querySelector('output').textContent.includes('パスキーは作成済み')")) {
+        await browser.press("register", "承認待ち");
+      }
+      return browser.js("document.querySelector('output').textContent.match(/[0-9a-f]{6}/)[0]");
+    }
+    const codes = [await apply(a), await apply(b)];
+    await admin.press("refresh", "申請を更新");
+    for (const code of codes) {
+      await admin.clickInList(code, "approve");
+      await admin.wait("承認しました");
+    }
+    const backup = () => admin.js(`fetch("/admin/backup",{method:"POST",headers:{
+      "content-type":"application/json","x-fixture-token":sessionStorage.getItem("pv-admin")},body:"{}"}).then(r=>r.json())`);
+    const stale = await backup();
+    assert.equal(stale.backup.epoch, 1);
+    await admin.clickInList(codes[0], "revoke");
+    await admin.wait("失効しました");
+    await admin.press("rotate", "鍵を更新しました");
+    await admin.press("backup", "復旧資料を取得しました");
+    assert.equal(await admin.js("document.getElementById('backupFile').download"), "passkey-vault-recovery-generation-2.json");
+    const current = await backup();
+    assert.equal(current.backup.epoch, 2);
+    await admin.clickInList(codes[1], "revoke");
+    await admin.wait("失効しました");
+    await a.reload("この端末は失効済み");
+    await b.reload("この端末は失効済み");
+    const replacement = await openReplacement();
+    const code = await apply(replacement);
+    await admin.press("refresh", "申請を更新");
+    const input = kit => admin.js(`(() => {
+      const data = new DataTransfer();
+      data.items.add(new File([${JSON.stringify(JSON.stringify(kit.backup))}], "backup.json", {type:"application/json"}));
+      document.getElementById("restoreFile").files = data.files;
+      document.getElementById("restoreKey").value = ${JSON.stringify(kit.recoveryKey)};
+      return true;
+    })()`);
+    await input(stale);
+    await admin.clickInList(code, "restore");
+    await admin.wait("現在の世代のバックアップ");
+    assert.equal(await replacement.js("document.getElementById('openRecord').disabled"), true);
+    await input(current);
+    await admin.clickInList(code, "restore");
+    await admin.wait("新しい端末を復旧しました");
+    await replacement.press("reviewStatus", "承認済み");
+    await replacement.press("openRecord", "復号成功: 架空ログ");
+    await a.reload("この端末は失効済み");
   });

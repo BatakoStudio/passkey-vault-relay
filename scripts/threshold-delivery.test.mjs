@@ -87,7 +87,7 @@ test("isolated Workers release authenticated rotation packets only to retained d
       assert.equal(await registerThresholdRecord(db, { vaultId, recordId: id, enc: row.enc }, vaultId), true);
       rows.push({ id, row });
     }
-    const packets = new Map();
+    const packets = new Map(), recoveryPackets = new Map();
     const lab = await serveThresholdDeviceLab({
       root, share: oldDevice.secret, publicKey, rows,
       approve: async body => api(old, "devices/approve", { ...body, subject: "user" }, await jwt("admin")),
@@ -98,6 +98,22 @@ test("isolated Workers release authenticated rotation packets only to retained d
         if (!packets.has(key)) packets.set(key, await sealThresholdDelivery({ vaultId, deviceId,
           epoch: 1, recipientPublic: deliveryKey }, oldDevice.secret, sender.keyPair));
         return stageThresholdDelivery(db, packets.get(key), vaultId, { initial: true });
+      }, async backup(epoch) {
+        const key = crypto.getRandomValues(new Uint8Array(32));
+        try {
+          return { backup: await backupThresholdGeneration({ vaultId, epoch },
+            epoch === 1 ? oldDevice.secret : newDevice.secret, key), recoveryKey: bytesToHex(key) };
+        } finally { key.fill(0); }
+      }, async restore(row, backup, recoveryKey, { approve }) {
+        if (typeof recoveryKey !== "string" || !/^[a-f0-9]{64}$/.test(recoveryKey)) return false;
+        const key = hexToBytes(recoveryKey);
+        try {
+          const share = await recoverThresholdGeneration({ vaultId, epoch: 2, publicShare: newDevice.publicShare }, backup, key);
+          if (!recoveryPackets.has(row.deviceId)) recoveryPackets.set(row.deviceId, await sealThresholdDelivery({
+            vaultId, deviceId: row.deviceId, epoch: 2, recipientPublic: row.deliveryKey,
+          }, share, sender.keyPair));
+          return await approve() && await privateCall("restore", recoveryPackets.get(row.deviceId));
+        } finally { key.fill(0); }
       }, async activate({ vaultId, deviceId, deliveryKey }) {
         if (!packets.has(deviceId)) packets.set(deviceId, await sealThresholdDelivery({
           vaultId, deviceId, epoch: 2, recipientPublic: deliveryKey,
@@ -105,7 +121,7 @@ test("isolated Workers release authenticated rotation packets only to retained d
         return await stage(packets.get(deviceId)) && await activate(plan);
       } },
       options: { port: Number(process.env.THRESHOLD_LAB_PORT ?? 18793), url: process.env.THRESHOLD_LAB_ORIGIN || undefined,
-        onePasskey: process.env.THRESHOLD_ONE_PASSKEY_LAB === "1", approval: process.env.THRESHOLD_APPROVAL_LAB === "1" },
+        onePasskey: process.env.THRESHOLD_ONE_PASSKEY_LAB === "1", approval: process.env.THRESHOLD_APPROVAL_LAB === "1", recovery: process.env.THRESHOLD_RECOVERY_LAB === "1" },
     });
     console.log("ROTATION_LAB_LINK=" + lab.link);
     if (lab.adminLink) console.log("ROTATION_ADMIN_LINK=" + lab.adminLink);
