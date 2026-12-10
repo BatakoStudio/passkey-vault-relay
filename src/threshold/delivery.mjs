@@ -11,21 +11,21 @@ function point(x) {
 
 // Only the offline provisioning service may stage a packet. The share is
 // encrypted to the exact delivery key approved for this device.
-export async function stageThresholdDelivery(db, packet, vaultId) {
+export async function stageThresholdDelivery(db, packet, vaultId, { initial = false } = {}) {
   if (!id(vaultId) || packet?.vaultId !== vaultId || !id(packet.deviceId) ||
-      !Number.isSafeInteger(packet.epoch) || packet.epoch < 2 || !hex(packet.ct, 48)) return false;
+      !Number.isSafeInteger(packet.epoch) || (initial ? packet.epoch !== 1 : packet.epoch < 2) || !hex(packet.ct, 48)) return false;
   const { deviceId, recipientPublic, newPublicShare, epoch, enc, ct } = packet;
   try { point(recipientPublic); point(newPublicShare); point(enc); } catch { return false; }
   return Boolean(await db.prepare(`
     INSERT INTO threshold_delivery(vault_id,device_id,epoch,recipient_key,device_public,enc,ct)
     SELECT d.vault_id,d.device_id,?,?,?,?,? FROM threshold_device d
     WHERE d.vault_id=? AND d.device_id=? AND d.revoked_at IS NULL AND d.delivery_key=?
-      AND COALESCE((SELECT epoch FROM threshold_vault_epoch WHERE vault_id=d.vault_id),1)+1=?
+      AND COALESCE((SELECT epoch FROM threshold_vault_epoch WHERE vault_id=d.vault_id),1)+?=?
     ON CONFLICT(vault_id,device_id,epoch) DO UPDATE SET enc=excluded.enc
     WHERE threshold_delivery.recipient_key=excluded.recipient_key AND threshold_delivery.device_public=excluded.device_public
       AND threshold_delivery.enc=excluded.enc AND threshold_delivery.ct=excluded.ct
     RETURNING device_id
-  `).bind(epoch, recipientPublic, newPublicShare, enc, ct, vaultId, deviceId, recipientPublic, epoch).first());
+  `).bind(epoch, recipientPublic, newPublicShare, enc, ct, vaultId, deviceId, recipientPublic, initial ? 0 : 1, epoch).first());
 }
 
 export async function getThresholdDelivery(db, request, subject, vaultId, now) {
@@ -37,8 +37,8 @@ export async function getThresholdDelivery(db, request, subject, vaultId, now) {
   const find = db.prepare(`
     SELECT p.*, d.proof_key FROM threshold_delivery p
     JOIN threshold_device d USING (vault_id, device_id)
-    JOIN threshold_vault_epoch v ON v.vault_id=p.vault_id AND v.epoch=p.epoch
-    WHERE p.vault_id=? AND p.device_id=? AND d.subject=? AND d.revoked_at IS NULL AND p.recipient_key=d.delivery_key
+    LEFT JOIN threshold_vault_epoch v ON v.vault_id=p.vault_id
+    WHERE p.vault_id=? AND p.device_id=? AND d.subject=? AND d.revoked_at IS NULL AND p.recipient_key=d.delivery_key AND p.epoch=COALESCE(v.epoch,1)
   `).bind(vaultId, deviceId, subject);
   const row = await find.first();
   if (!row) return null;
@@ -51,8 +51,8 @@ export async function getThresholdDelivery(db, request, subject, vaultId, now) {
   const use = await db.prepare(`
     INSERT INTO threshold_nonce(vault_id,device_id,nonce,expires_at)
     SELECT d.vault_id,d.device_id,?,? FROM threshold_device d
-    JOIN threshold_vault_epoch v ON v.vault_id=d.vault_id
-    WHERE d.vault_id=? AND d.device_id=? AND d.subject=? AND d.proof_key=? AND d.revoked_at IS NULL AND v.epoch=?
+    LEFT JOIN threshold_vault_epoch v ON v.vault_id=d.vault_id
+    WHERE d.vault_id=? AND d.device_id=? AND d.subject=? AND d.proof_key=? AND d.revoked_at IS NULL AND COALESCE(v.epoch,1)=?
     ON CONFLICT(vault_id,device_id,nonce) DO NOTHING RETURNING nonce
   `).bind(nonce, expiresAt, vaultId, deviceId, subject, row.proof_key, row.epoch).first();
   if (!use) return null;

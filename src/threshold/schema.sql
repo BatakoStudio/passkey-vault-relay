@@ -32,7 +32,7 @@ CREATE TABLE threshold_vault_epoch (
 CREATE TABLE threshold_delivery (
   vault_id TEXT NOT NULL,
   device_id TEXT NOT NULL,
-  epoch INTEGER NOT NULL CHECK(epoch >= 2),
+  epoch INTEGER NOT NULL CHECK(epoch >= 1),
   recipient_key TEXT NOT NULL,
   device_public TEXT NOT NULL,
   enc TEXT NOT NULL,
