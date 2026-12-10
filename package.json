@@ -20,9 +20,11 @@
     "test:split": "node --test scripts/split-workers.test.mjs",
     "test:relay": "npm run test:entry && npm test && npm run test:cloudflare-smoke",
     "test:sdk:local": "npm --prefix packages/passkey-vault-sdk test && npm --prefix packages/passkey-vault-sdk run check:pack",
-    "test:integration": "npm run test:sdk && npm run test:access && npm run test:split"
+    "test:integration": "npm run test:sdk && npm run test:access && npm run test:split",
+    "test:threshold": "node --test scripts/threshold-contribution.test.mjs"
   },
   "dependencies": {
+    "@noble/curves": "2.0.1",
     "@simplewebauthn/server": "13.3.3",
     "jose": "6.3.1"
   },
