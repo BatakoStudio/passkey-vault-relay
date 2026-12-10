@@ -1,4 +1,4 @@
-import { access, mkdir, readFile, writeFile } from "node:fs/promises";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { build } from "esbuild";
@@ -6,8 +6,7 @@ const repo=fileURLToPath(new URL("..",import.meta.url));
 const [source,output]=process.argv.slice(2);
 if(!source||!output) throw Error("Usage: node scripts/build-split-hardware.mjs <operator UI source> <new output directory>");
 const input=resolve(source),out=resolve(output);
-const sdk=join(repo,"packages/passkey-vault-sdk/src/index.mjs");
-await access(sdk);
+const sdk=fileURLToPath(import.meta.resolve("@batakostudio/passkey-vault-sdk"));
 await mkdir(out);
 const exact=(text,old,newText)=>{
   if(!text.includes(old)||text.indexOf(old)!==text.lastIndexOf(old))throw Error("Unexpected operator UI version");

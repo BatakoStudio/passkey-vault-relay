@@ -1,30 +1,21 @@
 # 検証
 
+新規チェックアウトから実行できます。SDKリポジトリのcloneもnpmログインも不要です。公開済みの SDK `0.1.0` をテスト用依存として固定し、`npm ci` でロックファイルどおりに取得します。
+
 ```sh
 npm ci
-npm run test:relay
+npm run test:all
 npm run check:bundle
 npm run check:cloudflare-smoke
 ```
 
-SDKのチェックアウトは不要です。すべてローカルで行います。D1はテスト用の一時データを使い、実環境へのデプロイはしません。
+- `test:relay`：紹介ページ、デフォルトでのAPI無効、ローカルD1マイグレーションとWorker起動を確認。
+- `test:integration`：公開SDKを使い、実際に配布されたエントリから暗号化・復号できること、署名付き認証、受領・再取得・失効、鍵更新・復旧を確認。
+- `test:split`：別々のApp／Relay WorkerとD1を起動し、Service bindingで元の認証情報が維持されること、誤ったAUDやOriginの拒否、暗号文と鍵が別々のDBに置かれることを確認。
+- `check:bundle` と `check:cloudflare-smoke`：Wranglerのドライラン。実環境へのデプロイはしません。
 
-- `test:entry`：トップの紹介、未知ルート・サンプル・公開APIが開かないこと。
-## SDKを使う統合テスト
+GitHub Actionsも `npm ci` と `npm run test:integration` を実行します。対応SDKを変更するときはバージョンを完全一致で指定し、`package.json` と `package-lock.json` を同じ変更に含めます。
 
-Relayルートで次を実行します。SDKは独立したGitリポジトリで、RelayのGitでは無視します。先にSDKを切り出したMacでは、すでにこの場所にあるため clone は不要です。
+ローカルに別のSDKリポジトリを `packages/passkey-vault-sdk/` として置いている場合、`npm run test:sdk:local` でその作業中の版だけを検証できます。通常の統合テストはこのフォルダを参照しません。
 
-```sh
-git clone https://github.com/BatakoStudio/passkey-vault-sdk.git packages/passkey-vault-sdk
-npm run test:all
-```
-
-- `test:sdk`：別の鍵・別レコード・改ざんの拒否、鍵更新、復旧キーと暗号化バックアップからの復旧。npmの配布物を別の一時プロジェクトにインストールして実際にimport。
-- `test:access`：ローカルD1と署名を使った認証・本人縛り・チャレンジ再利用拒否・失効・保管期限。SDKで暗号化した実際のテストデータを使い、古い鍵が新規データを復号できないこと、復旧後に新たな受取人が読めることも確認。
-- `npm test`：実際にWranglerをローカル起動し、マイグレーション・API・デフォルト無効を確認。
-- `test:cloudflare-smoke`：過去の接続検証用Workerの回帰テスト。本体の動作証明とは別。
-- Wranglerのドライランは配布物を確認するだけで、デプロイではない。
-
-Access/WebAuthnテストは署名を検証しますが、実ブラウザ・パスキー・新しいCloudflareアカウントでの通し確認を置き換えるものではありません。導入者は本番のオリジンと対応端末で、ログイン、受取人以外の拒否、再取得、失効、復旧を架空データで試してから実データを扱ってください。
-
-アプリと別Workerとして接続する回帰テストは `npm run test:split`。ローカルで独立したApp／Relay WorkerとD1を起動し、Service bindingで元の署名付き認証を維持すること、誤ったAUDやOriginの拒否、暗号文と鍵がそれぞれ別のDBに置かれることを確認します。テスト用のアプリは配布版に同梱しません。
+署名やローカルD1のテストは、実ブラウザ・パスキー・本番オリジンの確認の代わりにはなりません。実データを扱う前に、導入環境と対象端末でログイン、受取人以外の拒否、再取得、失効、復旧を架空データで確認してください。

@@ -5,7 +5,7 @@ import { test } from "node:test";
 import { build } from "esbuild";
 import { exportJWK,generateKeyPair,SignJWT } from "jose";
 import { Miniflare,convertV4MiniflareOptions } from "miniflare";
-import { createVaultVersion,encryptVaultRecord,seal } from "../packages/passkey-vault-sdk/src/index.mjs";
+import { createVaultVersion,encryptVaultRecord,seal } from "@batakostudio/passkey-vault-sdk";
 
 const root=fileURLToPath(new URL("..",import.meta.url));
 async function compile(contents){

@@ -32,6 +32,12 @@ npm run dev
 | 鍵を更新・復旧する | [運用手順とセキュリティ上の境界](docs/operations.md) |
 | テストを確認する | [検証コマンドと未検証項目](docs/testing.md) |
 
-WorkerとSDKは独立しています。WorkerはSDKを実行時に読み込まず、SDKは別リポジトリから単体で `npm pack` できます。npm未公開です。
+WorkerとSDKは独立しています。SDKはアプリ側にインストールします。Relay Workerは実行時にSDKを読み込みません。
+
+```sh
+npm install @batakostudio/passkey-vault-sdk@0.1.0
+```
+
+このRelayで動作確認した組み合わせは [SDK 0.1.0](https://www.npmjs.com/package/@batakostudio/passkey-vault-sdk/v/0.1.0) です。SDKを更新する場合は[統合テスト](docs/testing.md)で組み合わせを確認してください。
 
 **守れる範囲**：復号鍵を別に守れれば、DBのコピーだけでは保護した項目を読めません。一方、改ざんされた配信JavaScript、侵害された端末、すでにコピーされた平文・鍵は守れません。既存データやログの平文が自動で消えるわけでもありません。実データに使う前に、導入先で認証・失効・復旧の検証を行ってください。
