@@ -5,6 +5,7 @@ import { test } from "node:test";
 import { build } from "esbuild";
 import { exportJWK, generateKeyPair, SignJWT } from "jose";
 import { Miniflare, convertV4MiniflareOptions } from "miniflare";
+import { verifyThresholdChrome } from "./threshold-chrome.mjs";
 import * as sdk from "../packages/passkey-vault-sdk/src/threshold.mjs";
 import { createThresholdDeviceProof, signThresholdRequest } from "../packages/passkey-vault-sdk/src/threshold-device.mjs";
 
@@ -138,4 +139,14 @@ test("SDK and isolated Worker open records through D1 and block a revoked device
   t.after(() => recoveredSession.close());
   assert.equal(await recoveredSession.open(publicKey, "row-1", row,
     (await remaining.json()).contribution), "架空ログ");
+
+  if (process.env.THRESHOLD_CHROME_BIN) {
+    await t.test("Chrome PRF and IndexedDB persist enrollment but not the unlocked session", async browser => {
+      await verifyThresholdChrome(browser, { root, chrome: process.env.THRESHOLD_CHROME_BIN,
+        request: (route, body) => fetch(body, route === "devices/approve" ? approver : jwt, origin, route),
+        revoke: enrollment => management("revoke", enrollment),
+        share: share.secret, publicKey, rows: [row, row2],
+      });
+    });
+  }
 });
