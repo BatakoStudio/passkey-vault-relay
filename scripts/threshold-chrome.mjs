@@ -9,13 +9,13 @@ import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { build } from "esbuild";
 
-export async function verifyThresholdChrome(t, { root, chrome, request, revoke, share, publicKey, rows }) {
+export async function verifyThresholdChrome(t, { root, chrome, request, revoke, share, publicKey, rows, replacement }) {
   const bundle = await build({ stdin: { resolveDir: root, contents: `
     import { createThresholdBrowserClient, createThresholdBrowserStore, createThresholdPasskey } from "./packages/passkey-vault-sdk/src/threshold-browser.mjs";
     const device = { vaultId: "vault", deviceId: "chrome-fixture" };
     const store = createThresholdBrowserStore();
     const client = createThresholdBrowserClient({ devices: store });
-    let access;
+    let access, replace;
     Object.assign(globalThis, {
       async add(share) {
         const credentialId = await createThresholdPasskey({ deviceId: device.deviceId, label: "PRF fixture" });
@@ -36,6 +36,17 @@ export async function verifyThresholdChrome(t, { root, chrome, request, revoke, 
         } finally { db.close(); }
       },
       enrolled: () => store.getDevice(device),
+      async prepareReplacement(publicShare) {
+        replace = await store.prepareReplacement({ ...device, previousEpoch: 1, newPublicShare: publicShare });
+      },
+      saveReplacement: share => replace(share),
+      retryReplacement: () => replace(undefined, { get: () => { throw Error("unexpected passkey prompt"); } }),
+      async epoch() {
+        const prepared = await store.prepareUnlock(device);
+        const temporary = await prepared();
+        try { return (await temporary.sign({ subject: "manager-a", recordId: "row-1", enc: "fixture" })).epoch; }
+        finally { temporary.close(); }
+      },
       async openSession() { access = await client.unlock(device); },
       async read(publicKey, id, row) {
         if (!access) throw Error("locked");
@@ -156,4 +167,25 @@ export async function verifyThresholdChrome(t, { root, chrome, request, revoke, 
   assert.equal(await read(rows[0], "row-1"), "架空ログ");
   assert.equal((await revoke(enrollment)).status, 200);
   assert.equal(await read(rows[1], "row-2", true), "Error: 403");
+
+  const prepare = () => js("prepareReplacement(" + JSON.stringify(replacement.publicShare) + ")");
+  async function reload() {
+    const before = await js("performance.timeOrigin");
+    await cdp("Page.reload");
+    await ready(before);
+  }
+  // Test local crash/retry only. The real approver transport is not simulated
+  // by this injected share; the revoked device never regains access.
+  await prepare();
+  await reload();
+  assert.equal(await js("epoch()"), 1);
+  await prepare();
+  assert.deepEqual(await js("saveReplacement(" + JSON.stringify(replacement.secret) + ")"),
+    { epoch: 2, changed: true });
+  await reload();
+  await prepare();
+  assert.deepEqual(await js("retryReplacement()"), { epoch: 2, changed: false });
+  assert.equal(await js("epoch()"), 2);
+  await js("openSession()");
+  assert.equal(await read(rows[0], "row-1", true), "Error: 403");
 }

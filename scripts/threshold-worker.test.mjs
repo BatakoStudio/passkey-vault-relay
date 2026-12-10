@@ -161,6 +161,7 @@ test("SDK and isolated Worker open records through D1 and block a revoked device
         request: (route, body) => fetch(body, route === "devices/approve" ? approver : jwt, origin, route),
         revoke: enrollment => management("revoke", enrollment),
         share: share.secret, publicKey, rows: [row, row2],
+        replacement: refreshThresholdShare(share.secret, createThresholdAdjustment(), "device"),
       });
     });
   }
