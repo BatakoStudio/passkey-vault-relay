@@ -10,10 +10,13 @@ const post = async (path, body = {}) => {
   const response = await fixtureFetch(path, {
     method: "POST", redirect: "error", headers: { "content-type": "application/json" }, body: JSON.stringify(body),
   });
-  if (!response.ok) throw Error("HTTP " + response.status);
+  if (!response.ok) {
+    const problem = await response.json().catch(() => ({}));
+    throw Error(problem.error ?? "HTTP " + response.status);
+  }
   return response.json();
 };
-let fixture, device, credentialId, unlock, session, busy = false;
+let fixture, device, credentialId, unlock, session, enableReceiver, update, install, busy = false;
 const actions = {
   register: async () => {
     credentialId = await createThresholdPasskey({ deviceId: device.deviceId, label: "Passkey Vault 実機検証" });
@@ -24,6 +27,7 @@ const actions = {
   protect: async () => {
     const enrollment = await store.enroll({ ...device, credentialId, share: fixture.share });
     await prepare(enrollment);
+    if (fixture.sender) return "保護成功。次に「更新を受け取る端末登録」。";
     return "保護成功。次に「3 パスキーで解除」。";
   },
   unlock: async () => {
@@ -33,6 +37,45 @@ const actions = {
     session = await unlock();
     controls.read1.disabled = controls.read2.disabled = false;
     return "解除成功。「4 1件目を復号」を押す。";
+  },
+  receiver: async () => {
+    const enrollment = await enableReceiver();
+    await prepare(enrollment);
+    return "端末登録済み。次に「3 パスキーで解除」。";
+  },
+  rotate: async () => {
+    await post("/lab/rotate", device);
+    session?.close();
+    session = null;
+    controls.read1.disabled = controls.read2.disabled = controls.rotate.disabled = true;
+    return "検証用の鍵を更新しました。次に「更新を確認」。";
+  },
+  check: async () => {
+    update = install = null;
+    controls.unwrap.disabled = controls.save.disabled = true;
+    try { update = await client.prepareUpdate(device, fixture.sender); }
+    catch (error) { if (error.status === 403) return "403: 更新を取得できません。"; throw error; }
+    if (!update) return "この端末は更新済みです。";
+    controls.unwrap.disabled = false;
+    return "新しい持ち分を受信。次に「新しい持ち分をパスキーで開く」。";
+  },
+  unwrap: async () => {
+    install = await update.unwrap();
+    controls.unwrap.disabled = true;
+    controls.save.disabled = false;
+    return "持ち分を開きました。保存する前に再読み込みすると、更新の確認から再開できます。";
+  },
+  save: async () => {
+    const persist = install;
+    install = null;
+    controls.save.disabled = true;
+    try { await persist(); }
+    catch (error) { throw Error(error.message + "。「更新を確認」からやり直してください"); }
+    session?.close();
+    session = null;
+    controls.read1.disabled = controls.read2.disabled = true;
+    unlock = await client.prepareUnlock(device);
+    return "更新を保存しました。次に「3 パスキーで解除」、そのあと「4 1件目を復号」。";
   },
   read1: () => open(0),
   read2: () => open(1),
@@ -48,10 +91,20 @@ async function open(index) {
   catch (error) { if (error.status === 403) return "403: 復号要求を拒否。"; throw error; }
 }
 async function prepare(enrollment) {
+  controls.register.disabled = controls.protect.disabled = true;
+  if (fixture.sender && !enrollment.deliveryKey) {
+    enableReceiver = await store.prepareReceiver(device);
+    controls.receiver.disabled = false;
+    return;
+  }
   await post("/lab/approve", enrollment);
   unlock = await client.prepareUnlock(device);
   controls.register.disabled = controls.protect.disabled = true;
   controls.unlock.disabled = controls.revoke.disabled = false;
+  if (fixture.sender) {
+    controls.receiver.disabled = true;
+    controls.rotate.disabled = controls.check.disabled = false;
+  }
 }
 for (const [id, button] of Object.entries(controls)) button.addEventListener("click", async () => {
   if (busy || button.disabled) return;
@@ -76,8 +129,11 @@ async function start() {
   const enrollment = await store.getDevice(device);
   if (enrollment) {
     await prepare(enrollment);
-    output.textContent = "端末登録済み。現在はロック中。次に「3 パスキーで解除」。";
+    output.textContent = fixture.sender && !enrollment.deliveryKey
+      ? "「更新を受け取る端末登録」を押す。"
+      : "端末登録済み。初回は「3 パスキーで解除」。鍵を更新後なら「更新を確認」。";
   } else {
+    if (!fixture.share) throw Error("更新開始後の新規登録はできません");
     controls.register.disabled = false;
     output.textContent = "未登録。「1 パスキーを登録」を押す。";
   }

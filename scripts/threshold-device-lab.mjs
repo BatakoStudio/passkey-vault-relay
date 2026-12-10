@@ -5,20 +5,25 @@ import { once } from "node:events";
 import { setTimeout as delay } from "node:timers/promises";
 import { build } from "esbuild";
 
-const html = `<!doctype html><html lang="ja"><meta charset="utf-8">
+const html = rotation => `<!doctype html><html lang="ja"><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Passkey Vault 実機検証</title><style>
 body{font:17px system-ui;max-width:36rem;margin:2rem auto;padding:0 1rem}
 button{font:inherit;padding:.65rem;margin:.25rem;display:block}
 output{display:block;margin:1rem 0;background:#f2f2f2;color:#171717;padding:1rem;overflow-wrap:anywhere}
 </style><h1>Passkey Vault 実機検証</h1>
-<p>架空データのみ。通常タブで開いてください。最初の2操作ではそれぞれパスキーが求められます。</p>
+<p>架空データのみ。通常タブで開いてください。各ボタンで必要なときだけパスキーを求めます。</p>
 <button disabled id="register">1 パスキーを登録</button><button disabled id="protect">2 持ち分を保護</button>
 <button disabled id="unlock">3 パスキーで解除</button><button disabled id="read1">4 1件目を復号</button>
 <button disabled id="read2">5 2件目を復号</button><button disabled id="revoke">6 この検証端末を失効</button>
+${rotation ? `<button disabled id="receiver">更新を受け取る端末登録</button>
+<button disabled id="rotate">検証用の鍵を更新</button>
+<button disabled id="check">更新を確認</button>
+<button disabled id="unwrap">新しい持ち分をパスキーで開く</button>
+<button disabled id="save">新しい持ち分を保存</button>` : ""}
 <output aria-live="polite">準備中</output><script defer src="/fixture.js"></script></html>`;
 
-export async function serveThresholdDeviceLab({ root, share, publicKey, rows, request, approve, revoke, options = {} }) {
+export async function serveThresholdDeviceLab({ root, share, publicKey, rows, request, approve, revoke, rotation, options = {} }) {
   const port = options.port ?? 18792;
   const local = options.url ?? "http://localhost:" + port;
   const origin = new URL(local);
@@ -29,6 +34,8 @@ export async function serveThresholdDeviceLab({ root, share, publicKey, rows, re
   const token = randomBytes(32), run = randomBytes(8).toString("hex");
   const key = token.toString("hex");
   const allowed = new Map();
+  const revoked = new Set();
+  let generation = 1, mutating = false;
   const bundle = await build({ absWorkingDir: root, entryPoints: ["scripts/fixtures/threshold-device-page.mjs"],
     write: false, bundle: true, platform: "browser", format: "iife" });
   const server = createServer(async (req, res) => {
@@ -40,7 +47,7 @@ export async function serveThresholdDeviceLab({ root, share, publicKey, rows, re
     const json = (code, value) => res.writeHead(code, { "content-type": "application/json" }).end(JSON.stringify(value));
     try {
       if (req.method === "GET" && req.url === "/") {
-        return res.writeHead(200, { "content-type": "text/html; charset=utf-8" }).end(html);
+        return res.writeHead(200, { "content-type": "text/html; charset=utf-8" }).end(html(rotation));
       }
       if (req.method === "GET" && req.url === "/fixture.js") {
         return res.writeHead(200, { "content-type": "text/javascript" }).end(bundle.outputFiles[0].text);
@@ -59,25 +66,51 @@ export async function serveThresholdDeviceLab({ root, share, publicKey, rows, re
       }
       let payload;
       try { payload = JSON.parse(Buffer.concat(chunks)); } catch { return json(400, {}); }
-      if (req.url === "/lab/fixture") return json(200, { run, share, publicKey, rows });
-      if (req.url === "/lab/approve" || req.url === "/lab/revoke") {
-        const { deviceId, proofKey, vaultId } = payload ?? {};
+      if (req.url === "/lab/fixture") return json(200, { run, share: generation === 1 ? share : null,
+        publicKey, rows, sender: rotation?.sender });
+      if (["/lab/approve", "/lab/revoke", "/lab/rotate"].includes(req.url)) {
+        const { deviceId, proofKey, vaultId, deliveryKey } = payload ?? {};
         if (vaultId !== "vault" || !/^lab-[a-f0-9]{32}$/.test(deviceId ?? "")) return json(400, {});
-        const existing = allowed.get(deviceId);
-        if (req.url === "/lab/approve") {
-          if (existing) return existing === proofKey ? json(200, { ok: true }) : json(403, {});
-          const reply = await approve({ vaultId, deviceId, proofKey });
-          if (reply.status === 200) allowed.set(deviceId, proofKey);
+        if (mutating) return json(409, { error: "検証用の操作を実行中です" });
+        mutating = true;
+        try {
+          const existing = allowed.get(deviceId);
+          if (req.url === "/lab/approve") {
+            if (existing) return existing.proofKey === proofKey && existing.deliveryKey === deliveryKey
+              ? json(200, { ok: true }) : json(403, {});
+            if (rotation && (generation !== 1 || allowed.size >= 2 || !deliveryKey)) return json(409, {
+              error: "この検証は更新前に登録した2台だけが対象です",
+            });
+            const reply = await approve({ vaultId, deviceId, proofKey, deliveryKey });
+            if (reply.status === 200) allowed.set(deviceId, { proofKey, deliveryKey });
+            return json(reply.status, await reply.json());
+          }
+          if (!existing) return json(403, {});
+          if (req.url === "/lab/rotate") {
+            if (!rotation || revoked.has(deviceId)) return json(403, {});
+            if (generation === 2) return json(200, { generation });
+            if (allowed.size !== 2 || revoked.size !== 1) return json(409, {
+              error: "先に2台を登録し、片方だけ失効させてください",
+            });
+            if (!await rotation.activate({ vaultId, deviceId, deliveryKey: existing.deliveryKey })) {
+              return json(409, { error: "更新を有効にできませんでした" });
+            }
+            generation = 2;
+            return json(200, { generation });
+          }
+          if (rotation && (allowed.size !== 2 || revoked.size !== 0)) return json(409, {
+            error: "失効できるのは、2台登録したあとの1台だけです",
+          });
+          const reply = await revoke({ vaultId, deviceId });
+          if (reply.status === 200) revoked.add(deviceId);
           return json(reply.status, await reply.json());
-        }
-        if (!existing) return json(403, {});
-        const reply = await revoke({ vaultId, deviceId });
-        return json(reply.status, await reply.json());
+        } finally { mutating = false; }
       }
       const route = req.url === "/api/threshold/session" ? "session" :
-        req.url === "/api/threshold/contribute" ? "contribute" : null;
+        req.url === "/api/threshold/contribute" ? "contribute" :
+        rotation && req.url === "/api/threshold/delivery" ? "delivery" : null;
       if (!route) return json(404, {});
-      const reply = await request(route, payload);
+      const reply = await request(route, payload, generation);
       return json(reply.status, await reply.json());
     } catch { if (!res.headersSent) json(500, {}); else res.end(); }
   });

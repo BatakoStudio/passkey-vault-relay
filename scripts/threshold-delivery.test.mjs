@@ -5,6 +5,7 @@ import { test } from "node:test";
 import { build } from "esbuild";
 import { exportJWK, generateKeyPair, SignJWT } from "jose";
 import { Miniflare, convertV4MiniflareOptions } from "miniflare";
+import { serveThresholdDeviceLab } from "./threshold-device-lab.mjs";
 import { registerThresholdRecord } from "../src/threshold/contribution.mjs";
 import { createThresholdDeviceProof, signThresholdDeliveryRequest, signThresholdRequest } from "../packages/passkey-vault-sdk/src/threshold-device.mjs";
 import { createThresholdDeliverySender, createThresholdReceiver, openThresholdDelivery, sealThresholdDelivery } from "../packages/passkey-vault-sdk/src/threshold-delivery.mjs";
@@ -74,6 +75,32 @@ test("isolated Workers release authenticated rotation packets only to retained d
   const stage = body => privateCall("stage", body);
   const activate = body => privateCall("activate", body);
   const sender = await createThresholdDeliverySender();
+  if (process.env.THRESHOLD_ROTATION_LAB === "1") {
+    const plan = { vaultId, currentEpoch: 1, devicePublic: newDevice.publicShare, relayPublic: newRelay.publicShare };
+    const rows = [];
+    for (const [id, plain] of [["row-1", "架空ログ"], ["row-2", "次の架空ログ"]]) {
+      const row = await sealThresholdRecord(publicKey, id, plain);
+      assert.equal(await registerThresholdRecord(db, { vaultId, recordId: id, enc: row.enc }, vaultId), true);
+      rows.push({ id, row });
+    }
+    const packets = new Map();
+    const lab = await serveThresholdDeviceLab({
+      root, share: oldDevice.secret, publicKey, rows,
+      approve: async body => api(old, "devices/approve", { ...body, subject: "user" }, await jwt("admin")),
+      revoke: async body => api(old, "devices/revoke", body, await jwt("admin")),
+      request: async (route, body, generation) => api(generation === 2 ? updated : old, route, body, await jwt("user")),
+      rotation: { sender: sender.publicKey, async activate({ vaultId, deviceId, deliveryKey }) {
+        if (!packets.has(deviceId)) packets.set(deviceId, await sealThresholdDelivery({
+          vaultId, deviceId, epoch: 2, recipientPublic: deliveryKey,
+        }, newDevice.secret, sender.keyPair));
+        return await stage(packets.get(deviceId)) && await activate(plan);
+      } },
+      options: { port: Number(process.env.THRESHOLD_LAB_PORT ?? 18793), url: process.env.THRESHOLD_LAB_ORIGIN || undefined },
+    });
+    console.log("ROTATION_LAB_LINK=" + lab.link);
+    await lab.wait();
+    return;
+  }
   const devices = [];
   for (const index of [0, 1, 2]) {
     const binding = { vaultId, deviceId: "device-" + index, credentialId: Uint8Array.of(index + 1) };
