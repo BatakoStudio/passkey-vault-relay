@@ -15,7 +15,7 @@ SDKのチェックアウトは不要です。すべてローカルで行いま�
 Relayルートで次を実行します。SDKは独立したGitリポジトリで、RelayのGitでは無視します。先にSDKを切り出したMacでは、すでにこの場所にあるため clone は不要です。
 
 ```sh
-git clone https://github.com/BatakoStudio/passkey-vault-sdk.git packages/passkey-vault
+git clone https://github.com/BatakoStudio/passkey-vault-sdk.git packages/passkey-vault-sdk
 npm run test:all
 ```
 

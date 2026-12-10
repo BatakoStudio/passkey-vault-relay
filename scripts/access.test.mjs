@@ -10,7 +10,7 @@ import { createWorker } from "../src/worker.mjs";
 import {
   createVaultVersion, prepareVaultRotation, encryptVaultRecord, decryptVaultRecord,
   createRecoveryBackup, restoreRecoveryBackup, newRecoveryKey, newVault, grant, unlock, seal, read,
-} from "../packages/passkey-vault/src/index.mjs";
+} from "../packages/passkey-vault-sdk/src/index.mjs";
 
 test("signed identities and the intended receiver are required for all access-preview relay steps", async t => {
   const origin = "https://relay.example.invalid";

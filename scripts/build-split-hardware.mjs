@@ -6,7 +6,7 @@ const repo=fileURLToPath(new URL("..",import.meta.url));
 const [source,output]=process.argv.slice(2);
 if(!source||!output) throw Error("Usage: node scripts/build-split-hardware.mjs <operator UI source> <new output directory>");
 const input=resolve(source),out=resolve(output);
-const sdk=join(repo,"packages/passkey-vault/src/index.mjs");
+const sdk=join(repo,"packages/passkey-vault-sdk/src/index.mjs");
 await access(sdk);
 await mkdir(out);
 const exact=(text,old,newText)=>{

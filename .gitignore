@@ -8,4 +8,4 @@ wrangler.deploy.jsonc
 *.tgz
 
 # Independent SDK Git checkout (not a submodule)
-/packages/passkey-vault/
+/packages/passkey-vault-sdk/
