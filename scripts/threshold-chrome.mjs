@@ -11,16 +11,10 @@ import { build } from "esbuild";
 
 export async function verifyThresholdChrome(t, { root, chrome, request, revoke, share, publicKey, rows }) {
   const bundle = await build({ stdin: { resolveDir: root, contents: `
-    import { createThresholdBrowserStore, createThresholdPasskey } from "./packages/passkey-vault-sdk/src/threshold-browser.mjs";
+    import { createThresholdBrowserClient, createThresholdBrowserStore, createThresholdPasskey } from "./packages/passkey-vault-sdk/src/threshold-browser.mjs";
     const device = { vaultId: "vault", deviceId: "chrome-fixture" };
     const store = createThresholdBrowserStore();
-    const endpoint = async (route, payload) => {
-      const response = await fetch("/api/threshold/" + route, {
-        method: "POST", redirect: "error", headers: {"content-type":"application/json"}, body: JSON.stringify(payload)
-      });
-      if (!response.ok) throw Error(String(response.status));
-      return response.json();
-    };
+    const client = createThresholdBrowserClient({ devices: store });
     let access;
     Object.assign(globalThis, {
       async add(share) {
@@ -42,13 +36,11 @@ export async function verifyThresholdChrome(t, { root, chrome, request, revoke, 
         } finally { db.close(); }
       },
       enrolled: () => store.getDevice(device),
-      async openSession() { access = await store.unlock(device); },
+      async openSession() { access = await client.unlock(device); },
       async read(publicKey, id, row) {
         if (!access) throw Error("locked");
-        const { subject } = await endpoint("session", {});
-        const signed = await access.sign({ subject, recordId: id, enc: row.enc });
-        const data = await endpoint("contribute", signed);
-        return access.open(publicKey, id, row, data.contribution);
+        try { return await access.open(publicKey, id, row); }
+        catch (error) { if (error.status) throw Error(String(error.status)); throw error; }
       },
     });
   ` }, write: false, bundle: true, platform: "browser" });
