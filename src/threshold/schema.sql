@@ -6,6 +6,7 @@ CREATE TABLE threshold_device (
   revoked_at INTEGER,
   delivery_key TEXT,
   browser_restore_at INTEGER,
+  browser_restore_id TEXT,
   UNIQUE (vault_id, delivery_key),
   PRIMARY KEY (vault_id, device_id)
 );

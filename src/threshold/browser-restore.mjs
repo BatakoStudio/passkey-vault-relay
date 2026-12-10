@@ -113,15 +113,15 @@ export async function finishBrowserRestore(db, { origin, vault, subject, now, bo
   // compare-and-swap prevents old challenges from overwriting another restore,
   // and it never clears revoked_at. Counter update is in the same D1 batch.
   const [updated] = await db.batch([
-    db.prepare(`UPDATE threshold_device SET proof_key=?, browser_restore_at=?
+    db.prepare(`UPDATE threshold_device SET proof_key=?, browser_restore_at=?, browser_restore_id=?
       WHERE vault_id=? AND device_id=? AND subject=? AND proof_key=? AND revoked_at IS NULL
         AND EXISTS(SELECT 1 FROM threshold_restore_credential WHERE vault_id=? AND device_id=? AND credential_id=? AND counter=?)
-      RETURNING device_id`).bind(state.next_proof, now, vault, state.device_id, subject, state.previous_proof,
+      RETURNING device_id`).bind(state.next_proof, now, state.challenge_id, vault, state.device_id, subject, state.previous_proof,
         vault, state.device_id, stored.credential_id, stored.counter),
     db.prepare(`UPDATE threshold_restore_credential SET counter=? WHERE vault_id=? AND device_id=? AND credential_id=?
-        AND EXISTS(SELECT 1 FROM threshold_device WHERE vault_id=? AND device_id=? AND proof_key=? AND revoked_at IS NULL)`)
+        AND EXISTS(SELECT 1 FROM threshold_device WHERE vault_id=? AND device_id=? AND proof_key=? AND browser_restore_id=? AND revoked_at IS NULL)`)
       .bind(checked.authenticationInfo.newCounter, vault, state.device_id, stored.credential_id,
-        vault, state.device_id, state.next_proof),
+        vault, state.device_id, state.next_proof, state.challenge_id),
   ]);
   if (!updated.results?.length) return null;
   return { vaultId: vault, deviceId: state.device_id, proofKey: state.next_proof, receiver: JSON.parse(stored.receiver) };
