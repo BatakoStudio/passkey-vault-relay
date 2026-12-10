@@ -30,7 +30,7 @@ test("only an active, proven device can get a one-use partial for a registered c
   const resolveShare = async vault => vault === "vault" ? bytesToHex(relay) : null;
   async function request(i = 0, overrides = {}, signWith = i) {
     const body = { vaultId: "vault", deviceId: "device-" + i, recordId: "row", enc,
-      nonce: bytesToHex(crypto.getRandomValues(new Uint8Array(32))), expiresAt: now + 30, ...overrides };
+      nonce: bytesToHex(crypto.getRandomValues(new Uint8Array(32))), expiresAt: now + 30, epoch: 1, ...overrides };
     body.signature = bytesToHex(new Uint8Array(await crypto.subtle.sign(
       { name: "ECDSA", hash: "SHA-256" }, signers[signWith].privateKey,
       thresholdProofMessage("same-account", body))));

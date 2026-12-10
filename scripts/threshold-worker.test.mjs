@@ -5,6 +5,8 @@ import { test } from "node:test";
 import { build } from "esbuild";
 import { exportJWK, generateKeyPair, SignJWT } from "jose";
 import { Miniflare, convertV4MiniflareOptions } from "miniflare";
+import { advanceThresholdEpoch, issueThresholdContribution } from "../src/threshold/contribution.mjs";
+import { createThresholdAdjustment, refreshThresholdShare } from "../packages/passkey-vault-sdk/src/threshold-refresh.mjs";
 import { serveThresholdDeviceLab } from "./threshold-device-lab.mjs";
 import { verifyThresholdChrome } from "./threshold-chrome.mjs";
 import * as sdk from "../packages/passkey-vault-sdk/src/threshold.mjs";
@@ -162,4 +164,32 @@ test("SDK and isolated Worker open records through D1 and block a revoked device
       });
     });
   }
+
+  await t.test("D1 advances once and rejects obsolete or mismatched shares without rewriting records", async () => {
+    const delta = createThresholdAdjustment();
+    const newerDevice = refreshThresholdShare(share.secret, delta, "device");
+    const newerRelay = refreshThresholdShare(relay.secret, delta, "relay");
+    const input = { vaultId: "vault", currentEpoch: 1, devicePublic: newerDevice.publicShare,
+      relayPublic: newerRelay.publicShare };
+    assert.equal(await advanceThresholdEpoch(db, input, share.publicShare), false);
+    assert.deepEqual((await Promise.all([
+      advanceThresholdEpoch(db, input, publicKey), advanceThresholdEpoch(db, input, publicKey),
+    ])).sort(), [false, true]);
+    const makeProof = (deviceId, epoch) => signThresholdRequest(devices[deviceId].privateKey, {
+      vaultId: "vault", deviceId: "device-" + deviceId, subject: "manager-a", recordId: "row-1",
+      enc: row.enc, now: Math.floor(Date.now() / 1000), epoch,
+    });
+    const partial = async (deviceId, epoch, secret) => issueThresholdContribution({
+      db, subject: "manager-a", request: await makeProof(deviceId, epoch),
+      now: Math.floor(Date.now() / 1000), resolveShare: async () => secret,
+    });
+    assert.equal((await fetch(await makeProof(1, 1), jwt)).status, 403);
+    assert.equal((await fetch(await makeProof(1, 2), jwt)).status, 403, "old Worker credentials cannot serve new epoch");
+    assert.equal(await partial(1, 1, relay.secret), null);
+    assert.equal(await partial(1, 2, relay.secret), null);
+    assert.equal(await partial(0, 2, newerRelay.secret), null, "revoked device remains revoked");
+    const response = await partial(1, 2, newerRelay.secret);
+    assert.equal(await sdk.openThresholdRecord(publicKey, "row-1", row, newerDevice.secret, response.contribution), "架空ログ");
+    await assert.rejects(sdk.openThresholdRecord(publicKey, "row-1", row, share.secret, response.contribution));
+  });
 });

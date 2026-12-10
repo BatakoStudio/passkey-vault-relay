@@ -62,7 +62,9 @@ export function createThresholdWorker({ resolveKeys } = {}) {
         }
         const result = await issueThresholdContribution({
           db: env.THRESHOLD_DB, subject: actor.subject, request: payload, now,
-          resolveShare: async vault => vault === env.THRESHOLD_VAULT_ID ? env.THRESHOLD_RELAY_SHARE : null,
+          resolveShare: async (vault, epoch) =>
+            vault === env.THRESHOLD_VAULT_ID && epoch === Number(env.THRESHOLD_RELAY_EPOCH ?? 1)
+              ? env.THRESHOLD_RELAY_SHARE : null,
         });
         return result ? answer(200, result) : answer(403, { error: "not authorized" });
       } catch {

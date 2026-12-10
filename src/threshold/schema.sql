@@ -21,3 +21,8 @@ CREATE TABLE threshold_nonce (
   PRIMARY KEY (vault_id, device_id, nonce)
 );
 CREATE INDEX threshold_nonce_expiry ON threshold_nonce (expires_at);
+CREATE TABLE threshold_vault_epoch (
+  vault_id TEXT PRIMARY KEY NOT NULL,
+  epoch INTEGER NOT NULL CHECK(epoch >= 2),
+  relay_public TEXT NOT NULL
+);
