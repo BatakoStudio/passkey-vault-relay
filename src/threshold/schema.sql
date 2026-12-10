@@ -5,6 +5,7 @@ CREATE TABLE threshold_device (
   proof_key TEXT NOT NULL,
   revoked_at INTEGER,
   delivery_key TEXT,
+  browser_restore_at INTEGER,
   UNIQUE (vault_id, delivery_key),
   PRIMARY KEY (vault_id, device_id)
 );
@@ -39,3 +40,26 @@ CREATE TABLE threshold_delivery (
   ct TEXT NOT NULL,
   PRIMARY KEY (vault_id,device_id,epoch)
 );
+
+CREATE TABLE threshold_restore_credential (
+  vault_id TEXT NOT NULL,
+  device_id TEXT NOT NULL,
+  credential_id TEXT NOT NULL UNIQUE,
+  credential_public TEXT NOT NULL,
+  counter INTEGER NOT NULL,
+  receiver TEXT NOT NULL,
+  PRIMARY KEY(vault_id, device_id)
+);
+CREATE TABLE threshold_restore_challenge (
+  challenge_id TEXT PRIMARY KEY NOT NULL,
+  kind TEXT NOT NULL,
+  vault_id TEXT NOT NULL,
+  device_id TEXT NOT NULL,
+  subject TEXT NOT NULL,
+  previous_proof TEXT NOT NULL,
+  credential_id TEXT,
+  next_proof TEXT,
+  challenge TEXT NOT NULL,
+  expires_at INTEGER NOT NULL
+);
+CREATE INDEX threshold_restore_expiry ON threshold_restore_challenge(expires_at);

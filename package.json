@@ -23,7 +23,7 @@
     "test:integration": "npm run test:sdk && npm run test:access && npm run test:split",
     "test:threshold": "node --test scripts/threshold-contribution.test.mjs",
     "test:threshold:browser": "node --test scripts/threshold-rotation-browser.test.mjs",
-    "test:threshold:integration": "node --test scripts/threshold-worker.test.mjs scripts/threshold-delivery.test.mjs"
+    "test:threshold:integration": "node --test scripts/threshold-worker.test.mjs scripts/threshold-delivery.test.mjs scripts/threshold-browser-restore.test.mjs"
   },
   "dependencies": {
     "@noble/curves": "2.0.1",

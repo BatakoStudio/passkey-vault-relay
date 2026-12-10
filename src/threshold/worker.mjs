@@ -1,4 +1,5 @@
 // Separate experimental entry point; not routed by the existing Relay Worker.
+import { beginBrowserRestore, finishBrowserRestore } from "./browser-restore.mjs";
 import { getThresholdDelivery } from "./delivery.mjs";
 import { accessConfig, accessIdentity } from "../access.mjs";
 import { activeThresholdEpoch, approveThresholdDevice, issueThresholdContribution, pruneThresholdNonces, revokeThresholdDevice } from "./contribution.mjs";
@@ -30,13 +31,16 @@ export function createThresholdWorker({ resolveKeys } = {}) {
   return {
     async fetch(request, env) {
       const url = new URL(request.url);
+      const prepareRestore = url.pathname === "/api/threshold/browser-restore/options";
+      const commitRestore = url.pathname === "/api/threshold/browser-restore/finish";
+      const restore = env.ENABLE_THRESHOLD_BROWSER_RESTORE === "1" && (prepareRestore || commitRestore);
       const delivery = url.pathname === "/api/threshold/delivery";
       const contribution = url.pathname === "/api/threshold/contribute";
       const session = url.pathname === "/api/threshold/session";
       const approve = url.pathname === "/api/threshold/devices/approve";
       const revoke = url.pathname === "/api/threshold/devices/revoke";
       if (env.ENABLE_THRESHOLD_EXPERIMENT !== "1" ||
-          request.method !== "POST" || !(contribution || session || approve || revoke || delivery)) {
+          request.method !== "POST" || !(contribution || session || approve || revoke || delivery || restore)) {
         return answer(404, { error: "not found" });
       }
       try {
@@ -57,6 +61,13 @@ export function createThresholdWorker({ resolveKeys } = {}) {
           return answer(200, { subject: actor.subject, canApprove: actor.canApprove, epoch });
         }
         const now = Math.floor(Date.now() / 1000);
+        if (restore) {
+          const operation = prepareRestore ? beginBrowserRestore : finishBrowserRestore;
+          const result = await operation(env.THRESHOLD_DB, {
+            origin: config.origin, vault: env.THRESHOLD_VAULT_ID, subject: actor.subject, now, body: payload,
+          });
+          return result ? answer(200, result) : answer(403, { error: "not authorized" });
+        }
         if (delivery) {
           const packet = await getThresholdDelivery(env.THRESHOLD_DB, payload, actor.subject, env.THRESHOLD_VAULT_ID, now);
           return packet ? answer(200, packet) : answer(403, { error: "not authorized" });
