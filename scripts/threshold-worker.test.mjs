@@ -8,6 +8,9 @@ import { Miniflare, convertV4MiniflareOptions } from "miniflare";
 import * as sdk from "../packages/passkey-vault-sdk/src/threshold.mjs";
 import { createThresholdDeviceProof, signThresholdRequest } from "../packages/passkey-vault-sdk/src/threshold-device.mjs";
 
+import { protectThresholdShare, unlockThresholdSession } from "../packages/passkey-vault-sdk/src/threshold-unlock.mjs";
+import { backupThresholdDeviceShare, recoverThresholdDeviceShare } from "../packages/passkey-vault-sdk/src/threshold-recovery.mjs";
+
 const root = fileURLToPath(new URL("..", import.meta.url));
 const origin = "https://app.example.invalid";
 const issuer = "https://fixture.cloudflareaccess.com";
@@ -46,11 +49,27 @@ test("SDK and isolated Worker open records through D1 and block a revoked device
   const sql = await readFile(new URL("../src/threshold/schema.sql", import.meta.url), "utf8");
   for (const part of sql.trim().split(/;\s*(?=CREATE)/)) await db.prepare(part).run();
   const devices = await Promise.all([0, 1].map(() => createThresholdDeviceProof()));
+  const recoveryKey = crypto.getRandomValues(new Uint8Array(32));
+  const backup = await backupThresholdDeviceShare("vault", share.secret, recoveryKey);
+  let prompts = 0;
+  const credentials = i => ({ get: async options => {
+    prompts++;
+    assert.equal(options.publicKey.userVerification, "required");
+    return { getClientExtensionResults: () => ({
+      prf: { results: { first: new Uint8Array(32).fill(i + 2).buffer } },
+    }) };
+  } });
+  const binding = i => ({ vaultId: "vault", deviceId: "device-" + i, credentialId: Uint8Array.of(i + 1) });
+  const secured = await protectThresholdShare(binding(0), share.secret, credentials(0));
+  const session = await unlockThresholdSession(binding(0), secured, credentials(0));
+  t.after(() => session.close());
   const row = await sdk.sealThresholdRecord(publicKey, "row-1", "架空ログ");
   await db.prepare("INSERT INTO threshold_record VALUES (?,?,?)").bind("vault", "row-1", row.enc).run();
-  const proof = i => signThresholdRequest(devices[i].privateKey, {
-    subject: "manager-a", vaultId: "vault", deviceId: "device-" + i, recordId: "row-1",
-    enc: row.enc, now: Math.floor(Date.now() / 1000),
+  const row2 = await sdk.sealThresholdRecord(publicKey, "row-2", "次ページ");
+  await db.prepare("INSERT INTO threshold_record VALUES (?,?,?)").bind("vault", "row-2", row2.enc).run();
+  const proof = (i, recordId = "row-1", record = row) => signThresholdRequest(devices[i].privateKey, {
+    subject: "manager-a", vaultId: "vault", deviceId: "device-" + i, recordId,
+    enc: record.enc, now: Math.floor(Date.now() / 1000),
   });
   async function fetch(body, token, from = origin, route = "contribute") {
     const headers = { "content-type": "application/json", origin: from };
@@ -74,7 +93,12 @@ test("SDK and isolated Worker open records through D1 and block a revoked device
   assert.equal(response.headers.get("cache-control"), "no-store");
   const keys = await response.json();
   assert.deepEqual(Object.keys(keys), ["contribution"]);
-  assert.equal(await sdk.openThresholdRecord(publicKey, "row-1", row, share.secret, keys.contribution), "架空ログ");
+  assert.equal(await session.open(publicKey, "row-1", row, keys.contribution), "架空ログ");
+  const count = prompts;
+  const next = await fetch(await proof(0, "row-2", row2), jwt);
+  assert.equal(next.status, 200);
+  assert.equal(await session.open(publicKey, "row-2", row2, (await next.json()).contribution), "次ページ");
+  assert.equal(prompts, count, "pagination does not prompt again");
   assert.equal((await fetch(first, jwt)).status, 403);
 
   assert.equal((await management("revoke", enrollment(0), jwt)).status, 403);
@@ -83,6 +107,10 @@ test("SDK and isolated Worker open records through D1 and block a revoked device
   assert.equal((await fetch(await proof(0), jwt)).status, 403);
   const remaining = await fetch(await proof(1), jwt);
   assert.equal(remaining.status, 200);
-  assert.equal(await sdk.openThresholdRecord(publicKey, "row-1", row, share.secret,
+  const recovered = await recoverThresholdDeviceShare("vault", backup, recoveryKey);
+  const reprotected = await protectThresholdShare(binding(1), recovered, credentials(1));
+  const recoveredSession = await unlockThresholdSession(binding(1), reprotected, credentials(1));
+  t.after(() => recoveredSession.close());
+  assert.equal(await recoveredSession.open(publicKey, "row-1", row,
     (await remaining.json()).contribution), "架空ログ");
 });
