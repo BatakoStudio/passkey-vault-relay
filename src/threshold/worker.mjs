@@ -30,10 +30,11 @@ export function createThresholdWorker({ resolveKeys } = {}) {
     async fetch(request, env) {
       const url = new URL(request.url);
       const contribution = url.pathname === "/api/threshold/contribute";
+      const session = url.pathname === "/api/threshold/session";
       const approve = url.pathname === "/api/threshold/devices/approve";
       const revoke = url.pathname === "/api/threshold/devices/revoke";
       if (env.ENABLE_THRESHOLD_EXPERIMENT !== "1" ||
-          request.method !== "POST" || !(contribution || approve || revoke)) {
+          request.method !== "POST" || !(contribution || session || approve || revoke)) {
         return answer(404, { error: "not found" });
       }
       try {
@@ -43,9 +44,15 @@ export function createThresholdWorker({ resolveKeys } = {}) {
         }
         const actor = await accessIdentity(request, config, resolveKeys);
         if (!actor) return answer(401, { error: "authentication required" });
-        if (!contribution && !actor.canApprove) return answer(403, { error: "not authorized" });
+        if ((approve || revoke) && !actor.canApprove) return answer(403, { error: "not authorized" });
         let payload;
         try { payload = await boundedBody(request); } catch { return answer(400, { error: "invalid request" }); }
+        if (session) {
+          if (!payload || Array.isArray(payload) || typeof payload !== "object" || Object.keys(payload).length) {
+            return answer(400, { error: "invalid request" });
+          }
+          return answer(200, { subject: actor.subject, canApprove: actor.canApprove });
+        }
         const now = Math.floor(Date.now() / 1000);
         if (approve || revoke) {
           const ok = approve
