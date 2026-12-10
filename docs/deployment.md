@@ -42,3 +42,21 @@ Cloudflare Accessで、実際のホストの `/api/relay/*` を対象にアプ�
 4. 架空のデータで招待・受領・再取得・取り消しを確認。WorkerはブラウザのオリジンとWebAuthn RP IDを検証するため、ドメインを後から変えるなら既存のパスキーへの影響を先に確認する。
 
 SDKのインストールは `cd packages/passkey-vault && npm pack` で作ったtgzを、導入先で `npm install /path/to/batakostudio-passkey-vault-0.1.0.tgz` として行えます。
+
+## アプリとRelayを別々のWorkerにする
+
+Cloudflareでアプリも動かすなら、ブラウザにはアプリのHTTPSオリジンだけを見せ、アプリWorkerが `/api/relay/*` だけを非公開のRelay Workerへ [Service binding](https://developers.cloudflare.com/workers/runtime-apis/bindings/service-bindings/http/) で転送します。RelayのDBには鍵の受け渡し用データだけを置き、アプリの暗号文はアプリ自身のDBで管理します。SDKはアプリのブラウザ側に組み込みます。
+
+1. Accessは**ブラウザから見えるアプリ側のURL**に設定します。対象は少なくとも `/api/relay/*` と管理画面です。
+2. Relay Workerの `workers_dev` と `preview_urls` は `false` のままにして、公開ルートは付けません。専用のD1をバインドします。Relayの `RELAY_ACCESS_ORIGIN` はアプリのHTTPSオリジン、`ACCESS_AUDIENCE` はアプリを守るAccess設定のAUDです。パスキーのRP IDもアプリ側のホスト名になります。
+3. アプリのWrangler設定に `services: [{ "binding": "RELAY", "service": "実際のRelayのWorker名" }]` を追加します。アプリWorkerは、たとえば既存のルーティングに次の分岐を入れます。
+
+```js
+if (new URL(request.url).pathname.startsWith("/api/relay/")) {
+  return env.RELAY.fetch(request);
+}
+```
+
+元のRequestを転送するため、ブラウザのURL、Origin、Accessが付けた署名付きJWTを維持できます。別ホストにURLを書き換えたり、ユーザーIDを独自ヘッダーで渡して本人確認の代わりにしたりしません。RelayもJWTとOriginを検証します。アプリ側のデータAPIではアプリ自身で閲覧権限を検証します。
+
+未ログインの拒否、A・Bの権限、鍵の取得、アプリ側の暗号文の復号を別々に確認してください。ブラウザの管理画面を別ドメインに移す場合は、登録済みのパスキーをそのまま使えるとは限りません。

@@ -16,7 +16,8 @@
     "test:access": "node --test scripts/access.test.mjs",
     "test:entry": "node --test scripts/entry.test.mjs",
     "test:sdk": "npm --prefix packages/passkey-vault test && node scripts/test-package.mjs",
-    "test:all": "npm run test:entry && npm run test:sdk && npm run test:access && npm test && npm run test:cloudflare-smoke"
+    "test:all": "npm run test:entry && npm run test:sdk && npm run test:access && npm run test:split && npm test && npm run test:cloudflare-smoke",
+    "test:split": "node --test scripts/split-workers.test.mjs"
   },
   "dependencies": {
     "@simplewebauthn/server": "13.3.3",
