@@ -11,7 +11,8 @@ function point(x) {
 
 // Only the offline provisioning service may stage a packet. The share is
 // encrypted to the exact delivery key approved for this device.
-export async function stageThresholdDelivery(db, packet, vaultId, { initial = false } = {}) {
+export async function stageThresholdDelivery(db, packet, vaultId, { initial = false, recovery = false } = {}) {
+  if (initial && recovery) return false;
   if (!id(vaultId) || packet?.vaultId !== vaultId || !id(packet.deviceId) ||
       !Number.isSafeInteger(packet.epoch) || (initial ? packet.epoch !== 1 : packet.epoch < 2) || !hex(packet.ct, 48)) return false;
   const { deviceId, recipientPublic, newPublicShare, epoch, enc, ct } = packet;
@@ -21,11 +22,15 @@ export async function stageThresholdDelivery(db, packet, vaultId, { initial = fa
     SELECT d.vault_id,d.device_id,?,?,?,?,? FROM threshold_device d
     WHERE d.vault_id=? AND d.device_id=? AND d.revoked_at IS NULL AND d.delivery_key=?
       AND COALESCE((SELECT epoch FROM threshold_vault_epoch WHERE vault_id=d.vault_id),1)+?=?
+      AND (?=0 OR NOT EXISTS (
+        SELECT 1 FROM threshold_device other WHERE other.vault_id=d.vault_id
+          AND other.device_id<>d.device_id AND other.revoked_at IS NULL
+      ))
     ON CONFLICT(vault_id,device_id,epoch) DO UPDATE SET enc=excluded.enc
     WHERE threshold_delivery.recipient_key=excluded.recipient_key AND threshold_delivery.device_public=excluded.device_public
       AND threshold_delivery.enc=excluded.enc AND threshold_delivery.ct=excluded.ct
     RETURNING device_id
-  `).bind(epoch, recipientPublic, newPublicShare, enc, ct, vaultId, deviceId, recipientPublic, initial ? 0 : 1, epoch).first());
+  `).bind(epoch, recipientPublic, newPublicShare, enc, ct, vaultId, deviceId, recipientPublic, initial || recovery ? 0 : 1, epoch, recovery ? 1 : 0).first());
 }
 
 export async function getThresholdDelivery(db, request, subject, vaultId, now) {

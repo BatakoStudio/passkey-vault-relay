@@ -10,6 +10,8 @@ import { stageThresholdDelivery } from "../src/threshold/delivery.mjs";
 import { registerThresholdRecord } from "../src/threshold/contribution.mjs";
 import { createThresholdDeviceProof, signThresholdDeliveryRequest, signThresholdRequest } from "../packages/passkey-vault-sdk/src/threshold-device.mjs";
 import { createThresholdDeliverySender, createThresholdReceiver, openThresholdDelivery, sealThresholdDelivery } from "../packages/passkey-vault-sdk/src/threshold-delivery.mjs";
+import { backupThresholdGeneration, recoverThresholdGeneration } from "../packages/passkey-vault-sdk/src/threshold-recovery.mjs";
+import { hexToBytes, bytesToHex } from "@noble/curves/utils.js";
 import { createThresholdAdjustment, refreshThresholdShare } from "../packages/passkey-vault-sdk/src/threshold-refresh.mjs";
 import { combineThresholdPublicShares, createThresholdShare, openThresholdRecord, sealThresholdRecord } from "../packages/passkey-vault-sdk/src/threshold.mjs";
 
@@ -55,7 +57,8 @@ test("isolated Workers release authenticated rotation packets only to retained d
       script: `export default {async fetch(req, env) {
         const path = new URL(req.url).pathname;
         const body = await req.json();
-        return Response.json(path === "/stage" ? await env.ROTATION.stage(body) : await env.ROTATION.activate(body));
+        return Response.json(path === "/stage" ? await env.ROTATION.stage(body) :
+          path === "/restore" ? await env.ROTATION.restore(body) : await env.ROTATION.activate(body));
       }}`,
     },
   ] }));
@@ -168,4 +171,42 @@ test("isolated Workers release authenticated rotation packets only to retained d
   assert.equal((await manage("revoke", devices[1].approval)).status, 200);
   assert.equal((await api(updated, "delivery", await fresh(1))).status, 403);
   assert.equal((await api(updated, "delivery", await fresh(2))).status, 200);
+
+  const key = crypto.getRandomValues(new Uint8Array(32));
+  const oldBackup = await backupThresholdGeneration({ vaultId, epoch: 1 }, oldDevice.secret, key);
+  const newBackup = await backupThresholdGeneration({ vaultId, epoch: 2 }, newDevice.secret, key);
+  const expected = { vaultId, epoch: 2, publicShare: newDevice.publicShare };
+  await assert.rejects(recoverThresholdGeneration(expected, oldBackup, key));
+  const recovered = await recoverThresholdGeneration(expected, newBackup, key);
+  const replacement = { vaultId, deviceId: "replacement", credentialId: Uint8Array.of(99) };
+  const recoveryCredentials = devices[0].credentials;
+  const recoveryReceiver = await createThresholdReceiver(replacement, recoveryCredentials);
+  const replacementProof = await createThresholdDeviceProof();
+  const recoveredPacket = await sealThresholdDelivery({ ...replacement, epoch: 2,
+    recipientPublic: recoveryReceiver.recipientPublic }, recovered, sender.keyPair);
+  const grant = { vaultId, deviceId: replacement.deviceId, subject: "user", proofKey: replacementProof.proofKey,
+    deliveryKey: recoveryReceiver.recipientPublic };
+  assert.equal((await manage("approve", grant)).status, 200);
+  assert.equal(await privateCall("restore", recoveredPacket), false, "another device is still active");
+  assert.equal((await manage("revoke", devices[2].approval)).status, 200);
+  assert.equal(await privateCall("restore", { ...recoveredPacket, newPublicShare: oldDevice.publicShare }), false);
+  assert.equal(await privateCall("restore", recoveredPacket), true);
+  assert.equal((await manage("approve", devices[0].approval)).status, 403);
+  assert.equal((await api(updated, "delivery", await fresh(2))).status, 403);
+  const recoveryReq = await signThresholdDeliveryRequest(replacementProof.privateKey, {
+    vaultId, deviceId: replacement.deviceId, subject: "user", now: Math.floor(Date.now()/1000),
+  });
+  const download = await api(updated, "delivery", recoveryReq);
+  assert.equal(download.status, 200);
+  const downloaded = await openThresholdDelivery(replacement, recoveryReceiver, await download.json(),
+    sender.publicKey, recoveryCredentials);
+  const recoveryRead = await signThresholdRequest(replacementProof.privateKey, {
+    vaultId, deviceId: replacement.deviceId, subject: "user", recordId: "row", enc: row.enc, epoch: 2,
+    now: Math.floor(Date.now()/1000),
+  });
+  const reply = await api(updated, "contribute", recoveryRead);
+  assert.equal(reply.status, 200);
+  assert.equal(await openThresholdRecord(publicKey, "row", row, downloaded, (await reply.json()).contribution),
+    "既存の架空ログ");
+  key.fill(0);
 });
