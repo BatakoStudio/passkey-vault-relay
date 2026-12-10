@@ -5,7 +5,7 @@ import { once } from "node:events";
 import { setTimeout as delay } from "node:timers/promises";
 import { build } from "esbuild";
 
-const html = (rotation, onePasskey, approval) => `<!doctype html><html lang="ja"><meta charset="utf-8">
+const html = (rotation, onePasskey, approval, browserRestore) => `<!doctype html><html lang="ja"><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Passkey Vault 実機検証</title><style>
 body{font:17px system-ui;max-width:36rem;margin:2rem auto;padding:0 1rem}
@@ -26,9 +26,13 @@ ${rotation ? `<button disabled id="receiver"${approval ? " hidden" : ""}>更新�
 <button disabled id="check"${onePasskey ? " hidden" : ""}>更新を確認</button>
 <button disabled id="unwrap"${onePasskey ? " hidden" : ""}>新しい持ち分をパスキーで開く</button>
 <button disabled id="save"${onePasskey ? " hidden" : ""}>新しい持ち分を保存</button>` : ""}
+${browserRestore ? `<h2>ブラウザのデータを失ったとき</h2>
+<button disabled id="forgetBrowser">この検証サイトのブラウザ登録を消す</button>
+<label for="restoreDevice">復旧する端末コード</label><select id="restoreDevice"></select>
+<button disabled id="restoreOptions">復旧を確認</button><button disabled id="selfRestore">既存のパスキーで復旧</button>` : ""}
 <output aria-live="polite">準備中</output><script defer src="/fixture.js"></script></html>`;
 
-export async function serveThresholdDeviceLab({ root, share, publicKey, rows, request, approve, revoke, rotation, options = {} }) {
+export async function serveThresholdDeviceLab({ root, share, publicKey, rows, request, approve, revoke, rotation, browserRestore, options = {} }) {
   const onePasskey = Boolean(rotation && options.onePasskey);
   const approval = Boolean(onePasskey && options.approval);
   const recovery = Boolean(approval && options.recovery);
@@ -65,7 +69,7 @@ export async function serveThresholdDeviceLab({ root, share, publicKey, rows, re
     const json = (code, value) => res.writeHead(code, { "content-type": "application/json" }).end(JSON.stringify(value));
     try {
       if (req.method === "GET" && (req.url === "/" || recovery && req.url === "/?recovery=1")) {
-        return res.writeHead(200, { "content-type": "text/html; charset=utf-8" }).end(html(rotation, onePasskey, approval));
+        return res.writeHead(200, { "content-type": "text/html; charset=utf-8" }).end(html(rotation, onePasskey, approval, browserRestore));
       }
       if (req.method === "GET" && req.url === "/fixture.js") {
         return res.writeHead(200, { "content-type": "text/javascript" }).end(bundle.outputFiles[0].text);
@@ -86,16 +90,28 @@ export async function serveThresholdDeviceLab({ root, share, publicKey, rows, re
       const chunks = [];
       for await (const chunk of req) {
         size += chunk.length;
-        if (size > 4096) return json(413, {});
+        if (size > (browserRestore && req.url === "/lab/apply" ? 16000 : 4096)) return json(413, {});
         chunks.push(chunk);
       }
       let payload;
       try { payload = JSON.parse(Buffer.concat(chunks)); } catch { return json(400, {}); }
       if (req.url === "/lab/fixture") return json(200, { run, share: !approval && generation === 1 ? share : null,
-        publicKey, rows, sender: rotation?.sender, onePasskey, approval, recovery });
+        publicKey, rows, sender: rotation?.sender, onePasskey, approval, recovery, browserRestore: Boolean(browserRestore) });
+      if (browserRestore && req.url === "/lab/verified-registration") {
+        const { deviceId, proofKey } = payload ?? {};
+        if (generation !== 1 || pending.size >= 2 || typeof deviceId !== "string" ||
+            !/^lab-[a-f0-9]{32}$/.test(deviceId) || typeof proofKey !== "string" ||
+            !/^04[a-f0-9]{128}$/.test(proofKey)) return json(403, {});
+        const challenge = await browserRestore.begin(deviceId, proofKey);
+        return challenge ? json(200, challenge) : json(403, {});
+      }
+      if (browserRestore && req.url === "/lab/device-state") {
+        if (typeof payload?.deviceId !== "string" || typeof payload.proofKey !== "string") return json(400, {});
+        return json(200, await browserRestore.status(payload));
+      }
       const zeroActive = () => ready.size === revoked.size;
       if (approval && req.url === "/lab/apply") {
-        const { vaultId, deviceId, proofKey, deliveryKey } = payload ?? {};
+        const { vaultId, deviceId, proofKey, deliveryKey, restoreSetup } = payload ?? {};
         if (vaultId !== "vault" || typeof deviceId !== "string" || !/^lab-[a-f0-9]{32}$/.test(deviceId) ||
             typeof proofKey !== "string" || typeof deliveryKey !== "string" ||
             !/^04[a-f0-9]{128}$/.test(proofKey) || !/^04[a-f0-9]{128}$/.test(deliveryKey)) return json(400, {});
@@ -105,7 +121,10 @@ export async function serveThresholdDeviceLab({ root, share, publicKey, rows, re
         const canRegister = generation === 1 && pending.size < 2 ||
           recovery && generation === 2 && ready.size === 2 && zeroActive() && pending.size < 3;
         if (!canRegister) return json(409, { error: "現在は新しい端末を登録できません" });
-        pending.set(deviceId, { vaultId, deviceId, proofKey, deliveryKey });
+        const verified = browserRestore ? await browserRestore.verify({ deviceId, proofKey, deliveryKey, restoreSetup }) : null;
+        if (browserRestore && !verified) return json(403, { error: "パスキーの登録を確認できませんでした" });
+        if (pending.size >= (recovery && generation === 2 ? 3 : 2) || pending.has(deviceId)) return json(409, {});
+        pending.set(deviceId, { vaultId, deviceId, proofKey, deliveryKey, verified });
         return json(200, { approved: false });
       }
       if (management && req.url === "/admin/list") return json(200, {
@@ -128,6 +147,9 @@ export async function serveThresholdDeviceLab({ root, share, publicKey, rows, re
               const reply = await approve(row);
               if (reply.status !== 200) return json(reply.status, await reply.json());
               allowed.set(id, row);
+            }
+            if (browserRestore && !await browserRestore.bind(id, row.verified)) {
+              return json(409, { error: "パスキー登録の確認が完了しませんでした" });
             }
             const ok = await rotation.bootstrap(row);
             if (!ok) return json(409, { error: "初回の配布準備が未完了。承認を再試行してください" });
@@ -212,9 +234,12 @@ export async function serveThresholdDeviceLab({ root, share, publicKey, rows, re
           return json(reply.status, await reply.json());
         } finally { mutating = false; }
       }
-      const route = req.url === "/api/threshold/session" ? "session" :
+      const restoreRoute = browserRestore && ["/api/threshold/browser-restore/credentials",
+        "/api/threshold/browser-restore/options", "/api/threshold/browser-restore/finish"].includes(req.url) ?
+        req.url.slice("/api/threshold/".length) : null;
+      const route = restoreRoute ?? (req.url === "/api/threshold/session" ? "session" :
         req.url === "/api/threshold/contribute" ? "contribute" :
-        rotation && req.url === "/api/threshold/delivery" ? "delivery" : null;
+        rotation && req.url === "/api/threshold/delivery" ? "delivery" : null);
       if (!route) return json(404, {});
       const reply = await request(route, payload, generation);
       return json(reply.status, await reply.json());

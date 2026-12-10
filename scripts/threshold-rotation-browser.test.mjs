@@ -112,7 +112,7 @@ async function openChrome(t, url, ready = "未登録") {
   };
 }
 
-async function useLab(t, onePasskey, approval = false, recovery = false) {
+async function useLab(t, onePasskey, approval = false, recovery = false, browserRestore = false) {
     const probe = createServer().listen(0, "127.0.0.1");
     await once(probe, "listening");
     const port = probe.address().port;
@@ -121,7 +121,7 @@ async function useLab(t, onePasskey, approval = false, recovery = false) {
     delete env.NODE_TEST_CONTEXT;
     const child = spawn(process.execPath, ["scripts/threshold-delivery.test.mjs"], {
       cwd: root, env: { ...env, THRESHOLD_ROTATION_LAB: "1", THRESHOLD_LAB_ORIGIN: "",
-        THRESHOLD_LAB_PORT: String(port), THRESHOLD_ONE_PASSKEY_LAB: onePasskey ? "1" : "0", THRESHOLD_APPROVAL_LAB: approval ? "1" : "0", THRESHOLD_RECOVERY_LAB: recovery ? "1" : "0" }, stdio: ["ignore", "pipe", "ignore"],
+        THRESHOLD_LAB_PORT: String(port), THRESHOLD_ONE_PASSKEY_LAB: onePasskey ? "1" : "0", THRESHOLD_APPROVAL_LAB: approval ? "1" : "0", THRESHOLD_RECOVERY_LAB: recovery ? "1" : "0", THRESHOLD_BROWSER_RESTORE_LAB: browserRestore ? "1" : "0" }, stdio: ["ignore", "pipe", "ignore"],
     });
     const done = stopped(child), lines = createInterface({ input: child.stdout });
     t.after(async () => { lines.close(); child.kill(); await done; });
@@ -287,4 +287,40 @@ test("all prior devices stay revoked while a new browser restores from the curre
     await replacement.press("reviewStatus", "承認済み");
     await replacement.press("openRecord", "復号成功: 架空ログ");
     await a.reload("この端末は失効済み");
+  });
+
+test("browser storage can be deleted and restored using the same registered passkey",
+  { skip: !chrome, timeout: 60000 }, async t => {
+    const [a, b, admin] = await useLab(t, true, true, false, true);
+    async function register(browser) {
+      await browser.press("register", ["パスキーは作成済み", "承認待ち"]);
+      if (await browser.js("document.querySelector('output').textContent.includes('パスキーは作成済み')")) {
+        await browser.press("register", "承認待ち");
+      }
+      return browser.js("document.querySelector('output').textContent.match(/[0-9a-f]{6}/)[0]");
+    }
+    const codeA = await register(a), codeB = await register(b);
+    await admin.press("refresh", "申請を更新");
+    for (const code of [codeA, codeB]) {
+      await admin.clickInList(code, "approve");
+      await admin.wait("承認しました");
+    }
+    await a.press("reviewStatus", "承認済み");
+    await a.press("openRecord", "復号成功: 架空ログ");
+    const count = await a.count();
+    await a.click("forgetBrowser");
+    await a.wait("既存パスキーの復旧");
+    assert.equal(await a.js(`Array.from(document.getElementById("restoreDevice").options)
+      .some(o=>o.textContent===${JSON.stringify(codeA)})`), true);
+    await a.js(`document.getElementById("restoreDevice").value = [...document.getElementById("restoreDevice").options]
+      .find(o=>o.textContent===${JSON.stringify(codeA)}).value`);
+    await a.press("restoreOptions", "既存のパスキーで復旧");
+    await a.press("selfRestore", "復号成功: 架空ログ");
+    assert.equal(await a.count(), count + 1);
+    await a.reload("承認済み");
+    await a.press("openRecord", "復号成功: 架空ログ");
+    await admin.clickInList(codeA, "revoke");
+    await admin.wait("失効しました");
+    await a.reload("この端末は失効済み");
+    assert.equal(await a.js("document.getElementById('openRecord').disabled"), true);
   });

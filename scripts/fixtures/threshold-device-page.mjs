@@ -17,9 +17,25 @@ const post = async (path, body = {}) => {
   }
   return response.json();
 };
-let fixture, device, credentialId, unlock, session, enableReceiver, update, install, openPrepared, busy = false;
+let fixture, device, credentialId, unlock, session, enableReceiver, update, install, openPrepared, enrollmentGesture, enrollmentFallback, selfRestore, storeKey, busy = false;
 const actions = {
   register: async () => {
+    if (fixture.browserRestore) {
+      let enrollment;
+      if (enrollmentFallback) enrollment = await enrollmentFallback();
+      else {
+        const result = await enrollmentGesture();
+        if (result.state === "needs-verification") {
+          enrollmentFallback = result.finish;
+          controls.register.textContent = "パスキーで登録を完了";
+          return "パスキーは作成済みです。この端末では、登録を完了するためにもう一度だけ認証が必要です。";
+        }
+        enrollment = result.enrollment;
+      }
+      enrollmentFallback = null;
+      controls.register.disabled = true;
+      return review(enrollment);
+    }
     if (fixture.approval) {
       let enrollment;
       if (credentialId) {
@@ -44,6 +60,53 @@ const actions = {
     return "登録成功。次に「2 持ち分を保護」。";
   },
   reviewStatus: async () => review(await store.getDevice(device)),
+  forgetBrowser: async () => {
+    const db = await new Promise((resolve, reject) => {
+      const open = indexedDB.open("passkey-vault-threshold", 1);
+      open.onsuccess = () => resolve(open.result);
+      open.onerror = () => reject(open.error);
+    });
+    try {
+      await new Promise((resolve, reject) => {
+        const tx = db.transaction("devices", "readwrite");
+        tx.oncomplete = resolve;
+        tx.onabort = () => reject(tx.error);
+        tx.objectStore("devices").delete([device.vaultId, device.deviceId]);
+      });
+    } finally { db.close(); }
+    session?.close();
+    localStorage.removeItem(storeKey);
+    location.reload();
+    return "ブラウザ登録を消しました。";
+  },
+  restoreOptions: async () => {
+    selfRestore = null;
+    controls.selfRestore.disabled = true;
+    selfRestore = await client.prepareBrowserRestore(document.getElementById("restoreDevice").value, fixture.sender);
+    controls.selfRestore.disabled = false;
+    return "「既存のパスキーで復旧」を押してください。";
+  },
+  selfRestore: async () => {
+    controls.selfRestore.disabled = true;
+    try {
+      const recovered = await selfRestore();
+      selfRestore = null;
+      session?.close();
+      session = recovered.session;
+      device = { vaultId: recovered.vaultId, deviceId: recovered.deviceId };
+      localStorage.setItem(storeKey, recovered.deviceId);
+      controls.register.disabled = true;
+      controls.forgetBrowser.disabled = false;
+      controls.openRecord.disabled = true;
+      controls.restoreOptions.disabled = true;
+      const value = await open(0);
+      controls.readNext.disabled = !value.startsWith("復号成功");
+      await refreshOpen();
+      return value;
+    } catch (error) {
+      throw Error(error.message + "。「復旧を確認」から再試行できます。");
+    }
+  },
   protect: async () => {
     const enrollment = await store.enroll({ ...device, credentialId, share: fixture.share });
     await prepare(enrollment);
@@ -134,7 +197,8 @@ async function open(index) {
   catch (error) { if (error.status === 403) return "403: 復号要求を拒否。"; throw error; }
 }
 async function review(enrollment) {
-  const state = await post("/lab/apply", enrollment);
+  const state = await post(fixture.browserRestore && !enrollment.restoreSetup ? "/lab/device-state" : "/lab/apply", enrollment);
+  if (fixture.browserRestore && state.approved && !state.revoked) controls.forgetBrowser.disabled = false;
   controls.reviewStatus.disabled = false;
   const code = device.deviceId.slice(-6);
   if (state.revoked) {
@@ -185,6 +249,7 @@ async function start() {
   if (recoveryTab) fixture.run += ":new-device";
   if (recoveryTab && !fixture.recovery) throw Error("この画面は復旧検証に対応していません");
   const name = "pv-device:" + fixture.run + (recoveryTab ? ":recovery" : "");
+  storeKey = name;
   let deviceId = localStorage.getItem(name);
   if (!deviceId) {
     deviceId = "lab-" + Array.from(crypto.getRandomValues(new Uint8Array(16)), b => b.toString(16).padStart(2, "0")).join("");
@@ -192,6 +257,21 @@ async function start() {
   }
   device = { vaultId: "vault", deviceId };
   const enrollment = await store.getDevice(device);
+  if (fixture.browserRestore && !enrollment) {
+    const { credentials } = await post("/api/threshold/browser-restore/credentials");
+    const select = document.getElementById("restoreDevice");
+    select.replaceChildren(...credentials.map(({ credentialId, deviceId }) => new Option(deviceId.slice(-6), credentialId)));
+    controls.restoreOptions.disabled = credentials.length === 0;
+    try {
+      enrollmentGesture = await store.prepareVerifiedRegistration(device, payload => post("/lab/verified-registration", payload));
+      controls.register.disabled = false;
+    } catch (error) {
+      if (!credentials.length) throw error;
+    }
+    output.textContent = credentials.length ? "新しい端末の登録、または既存パスキーの復旧ができます。"
+      : "「この端末を登録」を押してください。";
+    return;
+  }
   if (fixture.approval) {
     if (enrollment) {
       output.textContent = await review(enrollment);

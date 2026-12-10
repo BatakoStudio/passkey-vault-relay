@@ -51,35 +51,52 @@ async function consume(db, kind, vault, subject, challengeId, now) {
 // Called only by an authorized, private setup path for a device already
 // approved by an administrator. No automatic attachment of old local-only
 // passkeys: their public key was never verified by the Relay.
-export async function beginRestoreCredentialEnrollment(db, { origin, vault, device, subject, now }) {
+export async function beginRestoreCredentialEnrollment(db, { origin, vault, device, subject, now, pendingProof }) {
   if (!id(vault) || !id(device) || !id(subject)) return null;
   const row = await first(db, `SELECT proof_key FROM threshold_device WHERE vault_id=?
     AND device_id=? AND subject=? AND revoked_at IS NULL AND delivery_key IS NOT NULL`, vault, device, subject);
-  if (!row) return null;
+  // Trusted first-enrollment flow may request the challenge before approval.
+  // Completion still requires a non-revoked approval with this exact proof.
+  const snapshot = row?.proof_key ?? pendingProof;
+  if (!isPoint(snapshot) || (pendingProof !== undefined && snapshot !== pendingProof)) return null;
   const rp = relyingParty(origin);
   const options = await generateRegistrationOptions({ rpName: "Passkey Vault", rpID: rp.expectedRPID,
     userName: "vault-" + device, userID: crypto.getRandomValues(new Uint8Array(32)),
     attestationType: "none", authenticatorSelection: { residentKey: "required", userVerification: "required" },
     supportedAlgorithmIDs: [-7, -257] });
-  return issue(db, "bind", { vault, device, subject, snapshot: row.proof_key }, options, now);
+  return issue(db, "bind", { vault, device, subject, snapshot }, options, now);
 }
 
-export async function finishRestoreCredentialEnrollment(db, { origin, vault, subject, now, body }) {
+// Verify the short-lived ceremony immediately. The trusted approval process
+// can then hold this verified object privately without holding the challenge open.
+export async function verifyRestoreCredentialEnrollment(db, { origin, vault, subject, now, body, expectedDevice, expectedProof }) {
   const box = receiver(body?.receiver);
-  if (!box) return false;
+  if (!box) return null;
   const state = await consume(db, "bind", vault, subject, body.challengeId, now);
-  if (!state) return false;
+  if (!state || (expectedDevice !== undefined && state.device_id !== expectedDevice) ||
+      (expectedProof !== undefined && state.previous_proof !== expectedProof)) return null;
   const verified = await verifyRegistrationResponse({ response: body.registration, ...relyingParty(origin),
     expectedChallenge: state.challenge, requireUserVerification: true }).catch(() => null);
-  if (!verified?.verified || !verified.registrationInfo) return false;
+  if (!verified?.verified || !verified.registrationInfo) return null;
   const cred = verified.registrationInfo.credential;
+  return { vault, subject, device: state.device_id, proof: state.previous_proof, box,
+    credentialId: cred.id, credentialPublic: Array.from(cred.publicKey), counter: cred.counter };
+}
+
+export async function bindVerifiedRestoreCredential(db, verified) {
+  if (!verified) return false;
+  const { credentialId, credentialPublic, counter, box, vault, device, subject, proof } = verified;
   return Boolean(await first(db, `INSERT INTO threshold_restore_credential
     (vault_id, device_id, credential_id, credential_public, counter, receiver)
     SELECT vault_id,device_id,?,?,?,? FROM threshold_device
       WHERE vault_id=? AND device_id=? AND subject=? AND proof_key=? AND delivery_key=? AND revoked_at IS NULL
     ON CONFLICT DO NOTHING RETURNING device_id`,
-    cred.id, JSON.stringify(Array.from(cred.publicKey)), cred.counter, JSON.stringify(box),
-    vault, state.device_id, subject, state.previous_proof, box.recipientPublic));
+    credentialId, JSON.stringify(credentialPublic), counter, JSON.stringify(box),
+    vault, device, subject, proof, box.recipientPublic));
+}
+
+export async function finishRestoreCredentialEnrollment(db, args) {
+  return bindVerifiedRestoreCredential(db, await verifyRestoreCredentialEnrollment(db, args));
 }
 
 export async function beginBrowserRestore(db, { origin, vault, subject, now, body }) {
@@ -125,4 +142,13 @@ export async function finishBrowserRestore(db, { origin, vault, subject, now, bo
   ]);
   if (!updated.results?.length) return null;
   return { vaultId: vault, deviceId: state.device_id, proofKey: state.next_proof, receiver: JSON.parse(stored.receiver) };
+}
+
+export async function listBrowserRestoreCredentials(db, { vault, subject }) {
+  if (!id(vault) || !id(subject)) return [];
+  const result = await db.prepare(`SELECT c.credential_id, d.device_id FROM threshold_restore_credential c
+    JOIN threshold_device d USING(vault_id,device_id)
+    WHERE c.vault_id=? AND d.subject=? AND d.revoked_at IS NULL ORDER BY d.device_id LIMIT 32`)
+    .bind(vault, subject).all();
+  return (result.results ?? []).map(row => ({ credentialId: row.credential_id, deviceId: row.device_id }));
 }

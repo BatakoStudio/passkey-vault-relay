@@ -6,6 +6,7 @@ import { build } from "esbuild";
 import { exportJWK, generateKeyPair, SignJWT } from "jose";
 import { Miniflare, convertV4MiniflareOptions } from "miniflare";
 import { serveThresholdDeviceLab } from "./threshold-device-lab.mjs";
+import { beginRestoreCredentialEnrollment, bindVerifiedRestoreCredential, verifyRestoreCredentialEnrollment } from "../src/threshold/browser-restore.mjs";
 import { stageThresholdDelivery } from "../src/threshold/delivery.mjs";
 import { registerThresholdRecord } from "../src/threshold/contribution.mjs";
 import { createThresholdDeviceProof, signThresholdDeliveryRequest, signThresholdRequest } from "../packages/passkey-vault-sdk/src/threshold-device.mjs";
@@ -40,9 +41,13 @@ test("isolated Workers release authenticated rotation packets only to retained d
   const newDevice = refreshThresholdShare(oldDevice.secret, delta, "device");
   const newRelay = refreshThresholdShare(oldRelay.secret, delta, "relay");
   const publicKey = combineThresholdPublicShares(oldDevice.publicShare, oldRelay.publicShare);
+  const browserRestore = process.env.THRESHOLD_BROWSER_RESTORE_LAB === "1";
+  const browserOrigin = process.env.THRESHOLD_LAB_ORIGIN ||
+    "http://localhost:" + (process.env.THRESHOLD_LAB_PORT ?? 18793);
   const configuration = {
     ENABLE_THRESHOLD_EXPERIMENT: "1", THRESHOLD_VAULT_ID: vaultId, THRESHOLD_VAULT_PUBLIC_KEY: publicKey,
-    ACCESS_TEAM_ORIGIN: issuer, ACCESS_AUDIENCE: audience,  RELAY_APPROVER_SUBJECTS: "admin",
+    ACCESS_TEAM_ORIGIN: issuer, ACCESS_AUDIENCE: audience, RELAY_APPROVER_SUBJECTS: "admin",
+    ...(browserRestore ? { ENABLE_THRESHOLD_BROWSER_RESTORE: "1", THRESHOLD_RESTORE_ORIGIN: browserOrigin } : {}),
   };
   const fixture = (name, generation, secret) => ({
     name, routes: [origin(name) + "/*"], modules: true, script: output.outputFiles[0].text, compatibilityDate: "2026-12-09",
@@ -93,6 +98,30 @@ test("isolated Workers release authenticated rotation packets only to retained d
       approve: async body => api(old, "devices/approve", { ...body, subject: "user" }, await jwt("admin")),
       revoke: async body => api(old, "devices/revoke", body, await jwt("admin")),
       request: async (route, body, generation) => api(generation === 2 ? updated : old, route, body, await jwt("user")),
+      browserRestore: browserRestore ? {
+        async begin(deviceId, proofKey) {
+          return beginRestoreCredentialEnrollment(db, { origin: browserOrigin, vault: vaultId,
+            device: deviceId, subject: "user", pendingProof: proofKey, now: Math.floor(Date.now()/1000) });
+        },
+        async verify({ deviceId, proofKey, deliveryKey, restoreSetup }) {
+          const verified = await verifyRestoreCredentialEnrollment(db, { origin: browserOrigin,
+            vault: vaultId, subject: "user", now: Math.floor(Date.now()/1000), body: restoreSetup,
+            expectedDevice: deviceId, expectedProof: proofKey });
+          return verified?.box.recipientPublic === deliveryKey ? verified : null;
+        },
+        async bind(deviceId, verified) {
+          const existing = await db.prepare("SELECT credential_id FROM threshold_restore_credential WHERE vault_id=? AND device_id=?")
+            .bind(vaultId, deviceId).first();
+          return existing ? existing.credential_id === verified?.credentialId
+            : bindVerifiedRestoreCredential(db, verified);
+        },
+        async status({ deviceId, proofKey }) {
+          const row = await db.prepare("SELECT proof_key,revoked_at FROM threshold_device WHERE vault_id=? AND device_id=? AND subject=?")
+            .bind(vaultId, deviceId, "user").first();
+          return { approved: row?.revoked_at === null && row?.proof_key === proofKey,
+            revoked: row?.revoked_at != null };
+        },
+      } : null,
       rotation: { sender: sender.publicKey, async bootstrap({ vaultId, deviceId, deliveryKey }) {
         const key = "initial:" + deviceId;
         if (!packets.has(key)) packets.set(key, await sealThresholdDelivery({ vaultId, deviceId,

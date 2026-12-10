@@ -1,5 +1,5 @@
 // Separate experimental entry point; not routed by the existing Relay Worker.
-import { beginBrowserRestore, finishBrowserRestore } from "./browser-restore.mjs";
+import { beginBrowserRestore, finishBrowserRestore, listBrowserRestoreCredentials } from "./browser-restore.mjs";
 import { getThresholdDelivery } from "./delivery.mjs";
 import { accessConfig, accessIdentity } from "../access.mjs";
 import { activeThresholdEpoch, approveThresholdDevice, issueThresholdContribution, pruneThresholdNonces, revokeThresholdDevice } from "./contribution.mjs";
@@ -33,7 +33,8 @@ export function createThresholdWorker({ resolveKeys } = {}) {
       const url = new URL(request.url);
       const prepareRestore = url.pathname === "/api/threshold/browser-restore/options";
       const commitRestore = url.pathname === "/api/threshold/browser-restore/finish";
-      const restore = env.ENABLE_THRESHOLD_BROWSER_RESTORE === "1" && (prepareRestore || commitRestore);
+      const listRestore = url.pathname === "/api/threshold/browser-restore/credentials";
+      const restore = env.ENABLE_THRESHOLD_BROWSER_RESTORE === "1" && (prepareRestore || commitRestore || listRestore);
       const delivery = url.pathname === "/api/threshold/delivery";
       const contribution = url.pathname === "/api/threshold/contribute";
       const session = url.pathname === "/api/threshold/session";
@@ -62,9 +63,12 @@ export function createThresholdWorker({ resolveKeys } = {}) {
         }
         const now = Math.floor(Date.now() / 1000);
         if (restore) {
+          if (listRestore) return answer(200, { credentials: await listBrowserRestoreCredentials(env.THRESHOLD_DB, {
+            vault: env.THRESHOLD_VAULT_ID, subject: actor.subject,
+          }) });
           const operation = prepareRestore ? beginBrowserRestore : finishBrowserRestore;
           const result = await operation(env.THRESHOLD_DB, {
-            origin: config.origin, vault: env.THRESHOLD_VAULT_ID, subject: actor.subject, now, body: payload,
+            origin: env.THRESHOLD_RESTORE_ORIGIN ?? config.origin, vault: env.THRESHOLD_VAULT_ID, subject: actor.subject, now, body: payload,
           });
           return result ? answer(200, result) : answer(403, { error: "not authorized" });
         }
