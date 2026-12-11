@@ -263,7 +263,14 @@ test("all prior devices stay revoked while a new browser restores from the curre
     assert.equal(await admin.js("document.getElementById('issuedKit').hidden && !document.getElementById('issuedKey').value"), true);
     await admin.press("backup", "復旧資料を取得しました");
     assert.match(await admin.js("document.getElementById('backupFile').download"), /^passkey-vault-recovery-generation-2-[a-f0-9]{16}\.json$/);
-    assert.match(await admin.js("document.getElementById('recoveryPdf').download"), /^passkey-vault-recovery-key-[a-f0-9]{16}\.pdf$/);
+    assert.deepEqual(await admin.js(`(() => {
+      const link = document.getElementById("recoveryPdf");
+      return [link.target, link.rel, link.hasAttribute("download")];
+    })()`), ["_blank", "noopener noreferrer", false]);
+    const keyBeforePreview = await admin.js("document.getElementById('issuedKey').value");
+    await admin.js("document.getElementById('recoveryPdf').click(); true");
+    assert.equal(await admin.js("location.pathname"), "/admin");
+    assert.equal(await admin.js("document.getElementById('issuedKey').value"), keyBeforePreview);
     assert.equal(await admin.js("document.getElementById('recoveryPdf').href.startsWith('blob:')"), true);
     const current = await backup();
     assert.equal(current.backup.epoch, 2);

@@ -44,7 +44,7 @@ export async function serveThresholdDeviceLab({ root, share, publicKey, rows, re
   <section id="issuedKit" hidden>
   <p id="kitId"></p><p><label>復旧キー <input id="issuedKey" readonly size="34" autocomplete="off"></label></p>
   <button id="copyKey">復旧キーをコピー</button>
-  <a id="recoveryPdf">復旧キーをPDFで保存</a>
+  <a id="recoveryPdf" target="_blank" rel="noopener noreferrer">復旧キーをPDFで保存（別タブ）</a>
   <button id="printKey">復旧キーを印刷</button>
   <p>PDFと紙には復旧キーが含まれます。暗号化バックアップと別の場所に保管してください。</p>
   </section><pre id="recoveryPrint"></pre>

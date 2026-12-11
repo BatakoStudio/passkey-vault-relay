@@ -66,7 +66,6 @@ async function perform(action, body) {
       const pdfLink = document.getElementById("recoveryPdf");
       pdfUrl = URL.createObjectURL(new Blob([pdf], { type: "application/pdf" }));
       pdfLink.href = pdfUrl;
-      pdfLink.download = "passkey-vault-recovery-key-" + setId + ".pdf";
       document.getElementById("issuedKey").value = recoveryKey;
       document.getElementById("kitId").textContent = "世代 " + backup.epoch + " / セットID " + setId;
       document.getElementById("issuedKit").hidden = false;
