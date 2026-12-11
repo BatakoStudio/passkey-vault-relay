@@ -356,15 +356,12 @@ test("approved B stays locked until A confirms sharing with a passkey",
     await a.press("openRecord", "復号成功: 架空ログ");
     await b.press("reviewStatus", "端末登録は承認済み。データの共有待ち");
     assert.equal(await b.js("document.getElementById('openRecord').disabled"), true);
-    const request = await b.js("document.getElementById('ownShare').value");
-    await a.js(`document.getElementById("targetShare").value = ${JSON.stringify(request)}`);
+    await a.press("reviewStatus", "承認済み");
+    await a.js("document.getElementById('sharingTargets').selectedIndex = 1");
     await a.press("prepareShare", "共有先の端末コード");
     const before = await a.count();
     await a.press("sendShare", "共有しました");
     assert.equal(await a.count(), before + 1);
-    await b.press("reviewStatus", "Aから受け取った共有確認キーを入力");
-    const sender = await a.js("document.getElementById('issuedSender').value");
-    await b.js(`document.getElementById("acceptedSender").value = ${JSON.stringify(sender)}`);
     await b.press("reviewStatus", "承認済み");
     await b.press("openRecord", "復号成功: 架空ログ");
   });

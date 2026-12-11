@@ -31,13 +31,10 @@ ${browserRestore ? `<h2>ブラウザのデータを失ったとき</h2>
 <label for="restoreDevice">復旧する端末コード</label><select id="restoreDevice"></select>
 <button disabled id="restoreOptions">復旧を確認</button><button disabled id="selfRestore">既存のパスキーで復旧</button>` : ""}
 ${sharing ? `<h2>端末間の共有（検証用）</h2>
-<p>Bの共有申請をAに、共有後にAに出る確認キーをBに直接渡してください。</p>
-<label>この端末の共有申請 <textarea id="ownShare" readonly></textarea></label>
-<label>共有先の申請 <textarea id="targetShare"></textarea></label>
+<p>すでに読める端末で、管理者が登録を承認した共有先を選びます。</p>
+<label for="sharingTargets">共有先</label><select id="sharingTargets"></select>
 <button disabled id="prepareShare">共有先を確認</button>
-<button disabled id="sendShare">パスキーで共有を許可</button>
-<label>今回の共有確認キー <textarea id="issuedSender" readonly></textarea></label>
-<label>Aから受け取った共有確認キー <textarea id="acceptedSender"></textarea></label>` : ""}
+<button disabled id="sendShare">パスキーで共有を許可</button>` : ""}
 <output aria-live="polite">準備中</output><script defer src="/fixture.js"></script></html>`;
 
 export async function serveThresholdDeviceLab({ root, share, publicKey, rows, request, approve, revoke, rotation, browserRestore, options = {} }) {
@@ -46,7 +43,7 @@ export async function serveThresholdDeviceLab({ root, share, publicKey, rows, re
   const sharing = Boolean(approval && options.sharing);
   const recovery = Boolean(approval && options.recovery && !sharing);
   const adminToken = randomBytes(32);
-  const pending = new Map(), ready = new Set();
+  const pending = new Map(), ready = new Set(), sharingPins = new Map();
   const adminHtml = `<!doctype html><html lang="ja"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>端末管理（検証用）</title><h1>端末管理（検証用）</h1><button id="refresh">申請を更新</button><button id="rotate"${sharing ? " hidden" : ""}>残した端末向けに鍵を更新</button><ul id="devices"></ul>${recovery ? `<h2>全端末を失った場合の復旧（架空データ）</h2>
   <button id="backup">現在の復旧資料を取得</button><a id="backupFile" hidden>暗号化バックアップを保存</a>
   <style>@media screen { #recoveryPrint { display:none } } @media print { html body > :not(#recoveryPrint) { display:none !important } #recoveryPrint { white-space:pre-wrap; overflow-wrap:anywhere; font:14pt monospace } }</style>
@@ -127,33 +124,47 @@ export async function serveThresholdDeviceLab({ root, share, publicKey, rows, re
       }
       const zeroActive = () => ready.size === revoked.size;
       if (approval && req.url === "/lab/apply") {
-        const { vaultId, deviceId, proofKey, deliveryKey, restoreSetup } = payload ?? {};
+        const { vaultId, deviceId, proofKey, deliveryKey, restoreSetup, shareAccess } = payload ?? {};
         if (vaultId !== "vault" || typeof deviceId !== "string" || !/^lab-[a-f0-9]{32}$/.test(deviceId) ||
             typeof proofKey !== "string" || typeof deliveryKey !== "string" ||
-            !/^04[a-f0-9]{128}$/.test(proofKey) || !/^04[a-f0-9]{128}$/.test(deliveryKey)) return json(400, {});
+            !/^04[a-f0-9]{128}$/.test(proofKey) || !/^04[a-f0-9]{128}$/.test(deliveryKey) ||
+            sharing && !/^[a-f0-9]{64}$/.test(shareAccess ?? "")) return json(400, {});
         const existing = pending.get(deviceId);
-        if (existing) return existing.proofKey === proofKey && existing.deliveryKey === deliveryKey ?
-          json(200, { approved: ready.has(deviceId), registered: allowed.has(deviceId), initial: sharing && deviceId === pending.keys().next().value, revoked: revoked.has(deviceId) }) : json(403, {});
+        if (existing) return existing.proofKey === proofKey && existing.deliveryKey === deliveryKey &&
+          (!sharing || existing.shareAccess === shareAccess) ?
+          json(200, { sender: sharingPins.get(deviceId), approved: ready.has(deviceId), registered: allowed.has(deviceId), initial: sharing && deviceId === pending.keys().next().value, revoked: revoked.has(deviceId) }) : json(403, {});
         const canRegister = generation === 1 && pending.size < 2 ||
           recovery && generation === 2 && ready.size === 2 && zeroActive() && pending.size < 3;
         if (!canRegister) return json(409, { error: "現在は新しい端末を登録できません" });
         const verified = browserRestore ? await browserRestore.verify({ deviceId, proofKey, deliveryKey, restoreSetup }) : null;
         if (browserRestore && !verified) return json(403, { error: "パスキーの登録を確認できませんでした" });
         if (pending.size >= (recovery && generation === 2 ? 3 : 2) || pending.has(deviceId)) return json(409, {});
-        pending.set(deviceId, { vaultId, deviceId, proofKey, deliveryKey, verified });
+        pending.set(deviceId, { vaultId, deviceId, proofKey, deliveryKey, verified, shareAccess });
         return json(200, { approved: false });
       }
-      if (sharing && req.url === "/lab/share") {
-        const { packet, recipient } = payload ?? {};
-        const target = allowed.get(packet?.deviceId);
-        if (!target || target.deviceId === pending.keys().next().value ||
-            ready.has(target.deviceId) || revoked.has(target.deviceId) || packet.epoch !== 1 ||
-            recipient !== target.deliveryKey || packet.recipientPublic !== target.deliveryKey) {
-          return json(403, { error: "共有先が登録されていません" });
-        }
-        if (!await rotation.share(packet)) return json(409, { error: "共有を完了できませんでした" });
-        ready.add(target.deviceId);
-        return json(200, { ok: true });
+      if (sharing && ["/lab/sharing-targets", "/lab/share"].includes(req.url)) {
+        const source = pending.get(payload?.source);
+        if (!source || source.shareAccess !== payload.shareAccess ||
+            !ready.has(source.deviceId) || revoked.has(source.deviceId)) return json(403, {});
+        // Enrollment keys and sender pins are recorded here, on the app side;
+        // the Relay does not supply or set either of them.
+        const candidates = [...allowed.values()].filter(row =>
+          !ready.has(row.deviceId) && !revoked.has(row.deviceId) && row.deviceId !== source.deviceId);
+        if (req.url === "/lab/sharing-targets") return json(200, {
+          targets: candidates.map(row => ({ vaultId: row.vaultId, deviceId: row.deviceId,
+            epoch: generation, recipientPublic: row.deliveryKey })),
+        });
+        const { packet, sender } = payload;
+        const target = candidates.find(row => row.deviceId === packet?.deviceId);
+        if (mutating || !target || packet.epoch !== generation || !/^04[a-f0-9]{128}$/.test(sender ?? "") ||
+            packet.recipientPublic !== target.deliveryKey) return json(403, { error: "共有先が登録されていません" });
+        mutating = true;
+        try {
+          if (!await rotation.share(packet)) return json(409, { error: "共有を完了できませんでした" });
+          sharingPins.set(target.deviceId, sender);
+          ready.add(target.deviceId);
+          return json(200, { ok: true });
+        } finally { mutating = false; }
       }
       if (management && req.url === "/admin/list") return json(200, {
         generation, recovery, sharing, devices: [...pending.keys()].map(deviceId => ({
@@ -172,7 +183,8 @@ export async function serveThresholdDeviceLab({ root, share, publicKey, rows, re
             const row = pending.get(id);
             if (!row || generation !== 1 || revoked.has(id)) return json(409, {});
             if (!allowed.has(id)) {
-              const reply = await approve(row);
+              const { shareAccess, ...registration } = row;
+              const reply = await approve(registration);
               if (reply.status !== 200) return json(reply.status, await reply.json());
               allowed.set(id, row);
             }
