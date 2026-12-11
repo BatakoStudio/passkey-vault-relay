@@ -1,3 +1,4 @@
+import { createThresholdDeliverySender } from "../../packages/passkey-vault-sdk/src/threshold-delivery.mjs";
 import { createThresholdBrowserClient, createThresholdBrowserStore, createThresholdPasskey } from "../../packages/passkey-vault-sdk/src/threshold-browser.mjs";
 
 const output = document.querySelector("output");
@@ -18,7 +19,28 @@ const post = async (path, body = {}) => {
   return response.json();
 };
 let fixture, device, credentialId, unlock, session, enableReceiver, update, install, openPrepared, enrollmentGesture, enrollmentFallback, selfRestore, storeKey, busy = false;
+let shareConfirmed;
+const field = id => document.getElementById(id);
 const actions = {
+  prepareShare: async () => {
+    shareConfirmed = null;
+    controls.sendShare.disabled = true;
+    const request = JSON.parse(field("targetShare").value);
+    const sender = await createThresholdDeliverySender();
+    const seal = await store.prepareShare(device, request, sender.keyPair);
+    shareConfirmed = { seal, sender: sender.publicKey, recipient: request.recipientPublic };
+    controls.sendShare.disabled = false;
+    return "共有先の端末コード「" + request.deviceId.slice(-6) + "」を確認し、パスキーで共有を許可してください。";
+  },
+  sendShare: async () => {
+    const operation = shareConfirmed;
+    shareConfirmed = null;
+    controls.sendShare.disabled = true;
+    const packet = await operation.seal();
+    await post("/lab/share", { packet, recipient: operation.recipient });
+    field("issuedSender").value = operation.sender;
+    return "共有しました。共有確認キーを相手に直接渡してください。";
+  },
   register: async () => {
     if (fixture.browserRestore) {
       let enrollment;
@@ -147,6 +169,7 @@ const actions = {
       session = await openPrepared();
       const value = await open(0);
       controls.readNext.disabled = !value.startsWith("復号成功");
+      if (fixture.sharing && value.startsWith("復号成功")) controls.prepareShare.disabled = false;
       if (controls.readNext.disabled) await refreshOpen();
       return value;
     } catch (error) {
@@ -201,18 +224,35 @@ async function review(enrollment) {
   if (fixture.browserRestore && state.approved && !state.revoked) controls.forgetBrowser.disabled = false;
   controls.reviewStatus.disabled = false;
   const code = device.deviceId.slice(-6);
+  if (fixture.sharing) {
+    field("ownShare").value = JSON.stringify({ vaultId: enrollment.vaultId, deviceId: enrollment.deviceId,
+      epoch: 1, recipientPublic: enrollment.deliveryKey });
+    controls.prepareShare.disabled = (await store.deviceEpoch(device)) < 1;
+    if (state.registered && !state.approved) {
+      controls.openRecord.disabled = true;
+      if (!field("acceptedSender").value.trim()) return "端末登録は承認済み。データの共有待ちです。";
+    }
+  }
   if (state.revoked) {
     controls.openRecord.disabled = true;
     return "この端末は失効済みです。";
   }
   if (!state.approved) return "承認待ち。管理者に端末コード「" + code + "」を伝えてください。";
+  if (fixture.sharing && (await store.deviceEpoch(device)) < 1 &&
+      !field("acceptedSender").value.trim() && !state.initial) {
+    return "共有済み。Aから受け取った共有確認キーを入力して、もう一度「承認を確認」。";
+  }
   await refreshOpen();
   return "端末コード「" + code + "」は承認済み。「ログを開く」を押してください。";
 }
 async function refreshOpen() {
   controls.openRecord.disabled = true;
   openPrepared = null;
-  try { openPrepared = await client.prepareOpen(device, fixture.sender); }
+  try {
+    openPrepared = await client.prepareOpen(device, fixture.sharing
+      ? field("acceptedSender").value.trim() || fixture.sender
+      : fixture.sender);
+  }
   catch (error) { if (error.status !== 403) throw error; }
   finally { controls.openRecord.disabled = false; }
 }

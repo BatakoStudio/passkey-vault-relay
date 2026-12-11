@@ -61,6 +61,12 @@ test("isolated Workers release authenticated rotation packets only to retained d
   });
   const mf = new Miniflare(convertV4MiniflareOptions({ workers: [
     fixture("old-relay", 1, oldRelay.secret), fixture("new-relay", 2, newRelay.secret),
+    { name: "initial-sharing-controller", modules: true, compatibilityDate: "2026-12-09",
+      serviceBindings: { SHARING: { name: "old-relay", entrypoint: "ThresholdSharing" } },
+      script: `export default {async fetch(req, env) {
+        return Response.json(await env.SHARING.deliver(await req.json()));
+      }}`,
+    },
     { name: "sharing-controller", modules: true, compatibilityDate: "2026-12-09",
       serviceBindings: { SHARING: { name: "new-relay", entrypoint: "ThresholdSharing" } },
       script: `export default {async fetch(req, env) {
@@ -137,6 +143,10 @@ test("isolated Workers release authenticated rotation packets only to retained d
         if (!packets.has(key)) packets.set(key, await sealThresholdDelivery({ vaultId, deviceId,
           epoch: 1, recipientPublic: deliveryKey }, oldDevice.secret, sender.keyPair));
         return stageThresholdDelivery(db, packets.get(key), vaultId, { initial: true });
+      }, async share(packet) {
+        const controller = await mf.getWorker("initial-sharing-controller");
+        return (await controller.fetch("https://fixture.invalid/deliver",
+          { method: "POST", body: JSON.stringify(packet) })).json();
       }, async backup(epoch) {
         const key = crypto.getRandomValues(new Uint8Array(32));
         try {
@@ -160,7 +170,7 @@ test("isolated Workers release authenticated rotation packets only to retained d
         return await stage(packets.get(deviceId)) && await activate(plan);
       } },
       options: { port: Number(process.env.THRESHOLD_LAB_PORT ?? 18793), url: process.env.THRESHOLD_LAB_ORIGIN || undefined,
-        onePasskey: process.env.THRESHOLD_ONE_PASSKEY_LAB === "1", approval: process.env.THRESHOLD_APPROVAL_LAB === "1", recovery: process.env.THRESHOLD_RECOVERY_LAB === "1" },
+        onePasskey: process.env.THRESHOLD_ONE_PASSKEY_LAB === "1", approval: process.env.THRESHOLD_APPROVAL_LAB === "1", recovery: process.env.THRESHOLD_RECOVERY_LAB === "1", sharing: process.env.THRESHOLD_SHARING_LAB === "1" },
     });
     console.log("ROTATION_LAB_LINK=" + lab.link);
     if (lab.adminLink) console.log("ROTATION_ADMIN_LINK=" + lab.adminLink);

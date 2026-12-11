@@ -112,7 +112,7 @@ async function openChrome(t, url, ready = "未登録") {
   };
 }
 
-async function useLab(t, onePasskey, approval = false, recovery = false, browserRestore = false) {
+async function useLab(t, onePasskey, approval = false, recovery = false, browserRestore = false, sharing = false) {
     const probe = createServer().listen(0, "127.0.0.1");
     await once(probe, "listening");
     const port = probe.address().port;
@@ -121,7 +121,7 @@ async function useLab(t, onePasskey, approval = false, recovery = false, browser
     delete env.NODE_TEST_CONTEXT;
     const child = spawn(process.execPath, ["scripts/threshold-delivery.test.mjs"], {
       cwd: root, env: { ...env, THRESHOLD_ROTATION_LAB: "1", THRESHOLD_LAB_ORIGIN: "",
-        THRESHOLD_LAB_PORT: String(port), THRESHOLD_ONE_PASSKEY_LAB: onePasskey ? "1" : "0", THRESHOLD_APPROVAL_LAB: approval ? "1" : "0", THRESHOLD_RECOVERY_LAB: recovery ? "1" : "0", THRESHOLD_BROWSER_RESTORE_LAB: browserRestore ? "1" : "0" }, stdio: ["ignore", "pipe", "ignore"],
+        THRESHOLD_LAB_PORT: String(port), THRESHOLD_ONE_PASSKEY_LAB: onePasskey ? "1" : "0", THRESHOLD_APPROVAL_LAB: approval ? "1" : "0", THRESHOLD_RECOVERY_LAB: recovery ? "1" : "0", THRESHOLD_BROWSER_RESTORE_LAB: browserRestore ? "1" : "0", THRESHOLD_SHARING_LAB: sharing ? "1" : "0" }, stdio: ["ignore", "pipe", "ignore"],
     });
     const done = stopped(child), lines = createInterface({ input: child.stdout });
     t.after(async () => { lines.close(); child.kill(); await done; });
@@ -334,4 +334,37 @@ test("browser storage can be deleted and restored using the same registered pass
     await admin.wait("失効しました");
     await a.reload("この端末は失効済み");
     assert.equal(await a.js("document.getElementById('openRecord').disabled"), true);
+  });
+
+test("approved B stays locked until A confirms sharing with a passkey",
+  { skip: !chrome, timeout: 60000 }, async t => {
+    const [a, b, admin] = await useLab(t, true, true, false, false, true);
+    const codes = [];
+    for (const browser of [a, b]) {
+      await browser.press("register", ["パスキーは作成済み", "承認待ち"]);
+      if (await browser.js("document.querySelector('output').textContent.includes('パスキーは作成済み')")) {
+        await browser.press("register", "承認待ち");
+      }
+      codes.push(await browser.js("document.querySelector('output').textContent.match(/[a-f0-9]{6}/)[0]"));
+    }
+    await admin.press("refresh", "申請を更新");
+    for (const code of codes) {
+      await admin.clickInList(code, "approve");
+      await admin.wait("承認しました");
+    }
+    await a.press("reviewStatus", "承認済み");
+    await a.press("openRecord", "復号成功: 架空ログ");
+    await b.press("reviewStatus", "端末登録は承認済み。データの共有待ち");
+    assert.equal(await b.js("document.getElementById('openRecord').disabled"), true);
+    const request = await b.js("document.getElementById('ownShare').value");
+    await a.js(`document.getElementById("targetShare").value = ${JSON.stringify(request)}`);
+    await a.press("prepareShare", "共有先の端末コード");
+    const before = await a.count();
+    await a.press("sendShare", "共有しました");
+    assert.equal(await a.count(), before + 1);
+    await b.press("reviewStatus", "Aから受け取った共有確認キーを入力");
+    const sender = await a.js("document.getElementById('issuedSender').value");
+    await b.js(`document.getElementById("acceptedSender").value = ${JSON.stringify(sender)}`);
+    await b.press("reviewStatus", "承認済み");
+    await b.press("openRecord", "復号成功: 架空ログ");
   });
