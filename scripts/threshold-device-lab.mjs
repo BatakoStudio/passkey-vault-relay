@@ -40,7 +40,14 @@ export async function serveThresholdDeviceLab({ root, share, publicKey, rows, re
   const pending = new Map(), ready = new Set();
   const adminHtml = `<!doctype html><html lang="ja"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>端末管理（検証用）</title><h1>端末管理（検証用）</h1><button id="refresh">申請を更新</button><button id="rotate">残した端末向けに鍵を更新</button><ul id="devices"></ul>${recovery ? `<h2>全端末を失った場合の復旧（架空データ）</h2>
   <button id="backup">現在の復旧資料を取得</button><a id="backupFile" hidden>暗号化バックアップを保存</a>
-  <p><label>復旧鍵 <input id="issuedKey" readonly size="34"></label></p>
+  <style>@media screen { #recoveryPrint { display:none } } @media print { html body > :not(#recoveryPrint) { display:none !important } #recoveryPrint { white-space:pre-wrap; overflow-wrap:anywhere; font:14pt monospace } }</style>
+  <section id="issuedKit" hidden>
+  <p id="kitId"></p><p><label>復旧キー <input id="issuedKey" readonly size="34" autocomplete="off"></label></p>
+  <button id="copyKey">復旧キーをコピー</button>
+  <a id="recoveryPdf">復旧キーをPDFで保存</a>
+  <button id="printKey">復旧キーを印刷</button>
+  <p>PDFと紙には復旧キーが含まれます。暗号化バックアップと別の場所に保管してください。</p>
+  </section><pre id="recoveryPrint"></pre>
   <p><label>復旧用バックアップ <input id="restoreFile" type="file" accept=".json,application/json"></label></p>
   <p><label>復旧鍵を貼る <input id="restoreKey" type="password" autocomplete="off"></label></p>
   ` : ""}<output aria-live="polite"></output><script defer src="/admin.js"></script>`;
