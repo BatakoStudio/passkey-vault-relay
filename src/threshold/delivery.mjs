@@ -11,10 +11,10 @@ function point(x) {
 
 // Only the offline provisioning service may stage a packet. The share is
 // encrypted to the exact delivery key approved for this device.
-export async function stageThresholdDelivery(db, packet, vaultId, { initial = false, recovery = false } = {}) {
-  if (initial && recovery) return false;
+export async function stageThresholdDelivery(db, packet, vaultId, { initial = false, recovery = false, sharing = false } = {}) {
+  if (Number(initial) + Number(recovery) + Number(sharing) > 1) return false;
   if (!id(vaultId) || packet?.vaultId !== vaultId || !id(packet.deviceId) ||
-      !Number.isSafeInteger(packet.epoch) || (initial ? packet.epoch !== 1 : packet.epoch < 2) || !hex(packet.ct, 48)) return false;
+      !Number.isSafeInteger(packet.epoch) || (initial ? packet.epoch !== 1 : packet.epoch < (sharing ? 1 : 2)) || !hex(packet.ct, 48)) return false;
   const { deviceId, recipientPublic, newPublicShare, epoch, enc, ct } = packet;
   try { point(recipientPublic); point(newPublicShare); point(enc); } catch { return false; }
   return Boolean(await db.prepare(`
@@ -30,7 +30,7 @@ export async function stageThresholdDelivery(db, packet, vaultId, { initial = fa
     WHERE threshold_delivery.recipient_key=excluded.recipient_key AND threshold_delivery.device_public=excluded.device_public
       AND threshold_delivery.enc=excluded.enc AND threshold_delivery.ct=excluded.ct
     RETURNING device_id
-  `).bind(epoch, recipientPublic, newPublicShare, enc, ct, vaultId, deviceId, recipientPublic, initial || recovery ? 0 : 1, epoch, recovery ? 1 : 0).first());
+  `).bind(epoch, recipientPublic, newPublicShare, enc, ct, vaultId, deviceId, recipientPublic, initial || recovery || sharing ? 0 : 1, epoch, recovery ? 1 : 0).first());
 }
 
 export async function getThresholdDelivery(db, request, subject, vaultId, now) {

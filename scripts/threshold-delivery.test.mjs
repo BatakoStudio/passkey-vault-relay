@@ -16,6 +16,9 @@ import { hexToBytes, bytesToHex } from "@noble/curves/utils.js";
 import { createThresholdAdjustment, refreshThresholdShare } from "../packages/passkey-vault-sdk/src/threshold-refresh.mjs";
 import { combineThresholdPublicShares, createThresholdShare, openThresholdRecord, sealThresholdRecord } from "../packages/passkey-vault-sdk/src/threshold.mjs";
 
+import { protectThresholdShare } from "../packages/passkey-vault-sdk/src/threshold-unlock.mjs";
+import { prepareThresholdDeviceShare } from "../packages/passkey-vault-sdk/src/threshold-share-device.mjs";
+
 const root = fileURLToPath(new URL("..", import.meta.url));
 const origin = worker => "https://" + worker + ".app.example.invalid";
 const issuer = "https://fixture.cloudflareaccess.com";
@@ -32,6 +35,7 @@ test("isolated Workers release authenticated rotation packets only to retained d
     stdin: { resolveDir: root, contents: `
       import { createThresholdWorker } from "./src/threshold/worker.mjs";
       export { ThresholdRotation } from "./src/threshold/rotation-registry.mjs";
+      export { ThresholdSharing } from "./src/threshold/sharing-registry.mjs";
       import { createLocalJWKSet } from "jose";
       export default createThresholdWorker({ resolveKeys: createLocalJWKSet({keys:[${JSON.stringify(jwk)}]}) });
     ` },
@@ -57,6 +61,12 @@ test("isolated Workers release authenticated rotation packets only to retained d
   });
   const mf = new Miniflare(convertV4MiniflareOptions({ workers: [
     fixture("old-relay", 1, oldRelay.secret), fixture("new-relay", 2, newRelay.secret),
+    { name: "sharing-controller", modules: true, compatibilityDate: "2026-12-09",
+      serviceBindings: { SHARING: { name: "new-relay", entrypoint: "ThresholdSharing" } },
+      script: `export default {async fetch(req, env) {
+        return Response.json(await env.SHARING.deliver(await req.json()));
+      }}`,
+    },
     { name: "offline-provisioner", modules: true, compatibilityDate: "2026-12-09",
       serviceBindings: { ROTATION: { name: "new-relay", entrypoint: "ThresholdRotation" } },
       script: `export default {async fetch(req, env) {
@@ -251,7 +261,34 @@ test("isolated Workers release authenticated rotation packets only to retained d
   });
   const reply = await api(updated, "contribute", recoveryRead);
   assert.equal(reply.status, 200);
-  assert.equal(await openThresholdRecord(publicKey, "row", row, downloaded, (await reply.json()).contribution),
+  const restoredContribution = (await reply.json()).contribution;
+  assert.equal(await openThresholdRecord(publicKey, "row", row, downloaded, restoredContribution),
     "既存の架空ログ");
+  const newBinding = { vaultId, deviceId: "new-reader", credentialId: Uint8Array.of(5), epoch: 2 };
+  const newCredentials = devices[1].credentials;
+  const newReceiver = await createThresholdReceiver(newBinding, newCredentials);
+  const newProof = await createThresholdDeviceProof();
+  const enrollment = { vaultId, deviceId: newBinding.deviceId, subject: "user", proofKey: newProof.proofKey,
+    deliveryKey: newReceiver.recipientPublic };
+  const controller = await mf.getWorker("sharing-controller");
+  const deliver = async packet => (await controller.fetch("https://fixture.invalid/deliver",
+    { method: "POST", body: JSON.stringify(packet) })).json();
+  const saved = await protectThresholdShare({ ...replacement, epoch: 2 }, downloaded, recoveryCredentials);
+  const newPacket = await prepareThresholdDeviceShare({ ...replacement, epoch: 2,
+    publicShare: newDevice.publicShare }, saved, { ...newBinding, recipientPublic: newReceiver.recipientPublic },
+    sender.keyPair)(recoveryCredentials);
+  assert.equal(await deliver(newPacket), false, "sharing cannot approve a pending enrollment");
+  assert.equal((await manage("approve", enrollment)).status, 200);
+  const requestNew = () => signThresholdDeliveryRequest(newProof.privateKey, {
+    vaultId, deviceId: newBinding.deviceId, subject: "user", now: Math.floor(Date.now()/1000),
+  });
+  assert.equal((await api(updated, "delivery", await requestNew())).status, 403, "approval alone has no share");
+  assert.equal(await deliver({ ...newPacket, epoch: 1 }), false);
+  assert.equal(await deliver(newPacket), true);
+  const newDelivery = await api(updated, "delivery", await requestNew());
+  assert.equal(newDelivery.status, 200);
+  const newShare = await openThresholdDelivery(newBinding, newReceiver, await newDelivery.json(),
+    sender.publicKey, newCredentials);
+  assert.equal(await openThresholdRecord(publicKey, "row", row, newShare, restoredContribution), "既存の架空ログ");
   key.fill(0);
 });
